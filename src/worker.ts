@@ -109,6 +109,7 @@ async function scanWorkspace(
       id: workspace.id,
       name: workspace.name,
       path: workspace.path,
+      branch: workspace.branch,
       hostId: workspace.hostId
     },
     ...result
@@ -208,7 +209,13 @@ async function openInEditor(orca: OrcaWorkerApi): Promise<string> {
   const workspace = await findWorkspace(orca, context.workspaceId)
   if (!workspace) throw new Error('找不到当前工作区')
   if (!isLocalHost(workspace.hostId)) throw new Error('仅支持本地工作区')
-  const packageJson = path.join(workspace.path, 'package.json')
+
+  // Workspaces without a root package.json (common in monorepos) still deserve an entry
+  // point. Reuse the cached scan and open the first package that actually has scripts.
+  const scan = await scanWorkspace(orca, workspace, false)
+  const target = scan.packages[0]
+  if (!target) throw new Error('没有 npm scripts')
+  const packageJson = path.join(target.dir, 'package.json')
   await access(packageJson)
   await openWithCli(packageJson)
   return '已打开 Package Scripts'

@@ -183,7 +183,6 @@ export function mount(): void {
   let runErrors = new Map<string, string>()
   let expanded = new Set<string>()
   let generation = 0
-  let currentWorkspaceId = ''
   let currentBranch = ''
 
   const setMeta = (text: string): void => {
@@ -377,6 +376,7 @@ export function mount(): void {
         return
       }
       result = next
+      currentBranch = next.workspace.branch ?? ''
       if (!next.truncated && next.packages.length > 0 && expanded.size === 0) {
         expanded.add(next.packages[0].dir)
       }
@@ -430,11 +430,14 @@ export function mount(): void {
   })
 
   orca.on('workspace.changed', ({ context }) => {
+    // This editor is bound to the package.json it was opened for. A different focused
+    // workspace must not replace its content; only a branch change in the same workspace
+    // needs a rescan. Opening/closing a terminal fires this event too and is ignored.
+    if (!result) return
     const workspaceId = context?.workspaceId ?? ''
+    if (workspaceId !== result.workspace.id) return
     const branch = context?.branch ?? ''
-    // Opening/closing a terminal fires this event too; only a workspace or branch change rescans.
-    if (workspaceId && workspaceId === currentWorkspaceId && branch === currentBranch) return
-    currentWorkspaceId = workspaceId
+    if (branch === currentBranch) return
     currentBranch = branch
     query = ''
     search.value = ''

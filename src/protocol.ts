@@ -52,7 +52,13 @@ export type ScanWarning = { path: string; message: string }
 export type ScanResult =
   | {
       ok: true
-      workspace: { id: string; name: string; path: string; hostId: string | null }
+      workspace: {
+        id: string
+        name: string
+        path: string
+        branch: string | null
+        hostId: string | null
+      }
       packages: PackageInfo[]
       truncated: boolean
       truncatedReason?: 'packages' | 'scripts' | 'time'
