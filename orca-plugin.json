@@ -5,7 +5,7 @@
   "name": "Package Scripts",
   "version": "0.1.0",
   "description": "扫描工作区 package.json，把 scripts 变成可一键运行的按钮。",
-  "engines": { "orca": ">=1.4.246" },
+  "engines": { "orca": ">=1.4.247" },
   "pluginApi": 1,
   "main": "src/worker.ts",
   "capabilities": [
