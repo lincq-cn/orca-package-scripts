@@ -71,6 +71,10 @@ export type ScanResult =
       message: string
     }
 
+export type LocateResult =
+  | { ok: true; packageDir: string }
+  | { ok: false; message: string }
+
 export type RunResult =
   | { ok: true; terminalId: string; title: string; command: string }
   | {
@@ -94,6 +98,11 @@ declare module 'orca' {
     'packageScripts.run': {
       input: { workspaceId: string; packageDir: string; script: string }
       output: RunResult
+    }
+    /** 用自定义编辑器里的 package.json 文本定位对应的包，供首次展开使用。 */
+    'packageScripts.locate': {
+      input: { workspaceId: string; text: string }
+      output: LocateResult
     }
   }
 }

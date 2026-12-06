@@ -150,7 +150,7 @@ function matchesQuery(pkg: PackageInfo, script: PackageScript, query: string): b
 export function mount(): void {
   // Reading the document also tells Orca this frame is the editor for the open package.json.
   // The view itself is read-only, so no edit is ever applied.
-  void orca.document?.get().catch(() => undefined)
+  const documentPromise = orca.document?.get().catch(() => undefined)
   const style = element('style')
   style.textContent = STYLES
   document.head.append(style)
@@ -182,6 +182,7 @@ export function mount(): void {
   let runningKey = ''
   let runErrors = new Map<string, string>()
   let expanded = new Set<string>()
+  let openedLocated = false
   let generation = 0
   let currentBranch = ''
   let boundWorkspaceId: string | undefined
@@ -362,6 +363,21 @@ export function mount(): void {
     setMeta(`${loaded.workspace.name} · ${total} 个脚本 · ${loaded.elapsedMs} ms`)
   }
 
+  const locateOpenedPackage = async (scan: LoadedScan): Promise<string | undefined> => {
+    if (!documentPromise) return undefined
+    const document = await documentPromise
+    if (!document || document.content.kind !== 'text' || !document.content.text) return undefined
+    try {
+      const located = await orca.plugin.request('packageScripts.locate', {
+        workspaceId: scan.workspace.id,
+        text: document.content.text
+      })
+      return located.ok ? located.packageDir : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   const load = async (force: boolean): Promise<void> => {
     const requestGeneration = ++generation
     loading = true
@@ -380,11 +396,15 @@ export function mount(): void {
         setMeta(next.code === 'unsupported_host' ? '仅支持本地工作区' : '扫描失败')
         return
       }
+      const shouldLocate = !openedLocated && !next.truncated && next.packages.length > 0
+      const openedDir = shouldLocate ? await locateOpenedPackage(next) : undefined
+      if (requestGeneration !== generation) return
       result = next
       boundWorkspaceId = next.workspace.id
       currentBranch = next.workspace.branch ?? ''
-      if (!next.truncated && next.packages.length > 0 && expanded.size === 0) {
-        expanded.add(next.packages[0].dir)
+      if (shouldLocate) {
+        openedLocated = true
+        expanded.add(openedDir ?? next.packages[0].dir)
       }
       setIdleMeta(next)
     } catch (requestError) {
@@ -448,6 +468,7 @@ export function mount(): void {
     query = ''
     search.value = ''
     expanded = new Set()
+    openedLocated = false
     runErrors = new Map()
     runningKey = ''
     void load(false)

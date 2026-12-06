@@ -9,7 +9,7 @@ Orca 插件：递归扫描工作区里的 `package.json`，按包分组列出 `s
 从本地目录安装正式版本（不是 `dev load` 的开发插件）：
 
 ```sh
-git add -A && git commit -m "release: v1.1.5"
+git add -A && git commit -m "release: v1.1.6"
 orca plugin install .
 ```
 
@@ -24,6 +24,7 @@ orca plugin install .
 - 插件 worker 在启动时扫描当前聚焦的工作区；只有存在 npm scripts 时才显示状态栏项 **N 个脚本**。
 - 点击状态栏项，或从命令面板执行 **打开 Package Scripts**，会通过 Orca CLI 用本插件的自定义编辑器打开当前工作区中第一个含脚本的 `package.json`（有根包时优先根包；monorepo 没有根包也能打开子包）。
 - 也可以在编辑器的 **Open With** 里选择 **Package Scripts**；因为 `package.json` 默认仍由 Orca 源码编辑器打开，所以这里使用 `priority: "option"`。
+- 视图首次加载时按当前打开的 `package.json` 内容定位对应包，只展开这个包，其他包保持折叠；分支切换后会重新定位。
 - 没有脚本的项目不显示状态栏项；没有打开的工作区或远程工作区也不会显示。
 
 ## 功能

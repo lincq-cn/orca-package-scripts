@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, assert, beforeEach, mockHost, mountWorker, test } from 'orca/testing'
@@ -419,6 +419,23 @@ test('worker scan 用请求分支覆盖滞后的 workspace.list', async () => {
   })
   if (!result.ok) assert.fail('本地工作区应扫描成功')
   assert.equal(result.workspace.branch, 'feature')
+  await worker.deactivate()
+})
+
+test('worker locate 按打开的 package.json 文本定位包', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [localWorkspace()], truncated: false }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const text = await readFile(path.join(workerRoot, 'packages', 'app', 'package.json'), 'utf8')
+  const result = await worker.request('packageScripts.locate', {
+    workspaceId: 'w1',
+    text
+  })
+  if (!result.ok) assert.fail('应定位到打开的 package.json')
+  assert.equal(result.packageDir, path.join(workerRoot, 'packages', 'app'))
   await worker.deactivate()
 })
 

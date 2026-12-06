@@ -2,7 +2,7 @@
 // because the manifest contributes a status bar item. No build step.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { access } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
@@ -118,6 +118,28 @@ async function scanWorkspace(
   if (answer.packages.length > 0) cacheScan(workspace.id, { key, result: answer })
   else scanCache.delete(workspace.id)
   return answer
+}
+
+/** Compares the editor buffer with a package.json on disk, tolerating formatting-only edits. */
+function samePackageJson(left: string, right: string): boolean {
+  if (left.trim() === right.trim()) return true
+  try {
+    return JSON.stringify(JSON.parse(left)) === JSON.stringify(JSON.parse(right))
+  } catch {
+    return false
+  }
+}
+
+async function locatePackage(scan: ScanOk, text: string): Promise<string | undefined> {
+  for (const pkg of scan.packages) {
+    try {
+      const raw = await readFile(path.join(pkg.dir, 'package.json'), 'utf8')
+      if (samePackageJson(raw, text)) return pkg.dir
+    } catch {
+      // A package that disappeared between scan and locate is simply not a match.
+    }
+  }
+  return undefined
 }
 
 async function hideStatusBar(orca: OrcaWorkerApi): Promise<void> {
@@ -266,6 +288,26 @@ export default function activate(orca: OrcaWorkerApi): void {
         return result
       } catch (error) {
         return { ok: false, code: 'scan_failed', message: errorMessage(error) }
+      }
+    }
+  )
+
+  orca.panels.handle(
+    'packageScripts.locate',
+    async ({ workspaceId, text }) => {
+      try {
+        const workspace = await findWorkspace(orca, workspaceId)
+        if (!workspace) return { ok: false as const, message: `找不到工作区：${workspaceId}` }
+        if (!isLocalHost(workspace.hostId)) {
+          return { ok: false as const, message: '仅支持本地工作区' }
+        }
+        const scan = await scanWorkspace(orca, workspace, false)
+        const packageDir = await locatePackage(scan, text)
+        return packageDir
+          ? { ok: true as const, packageDir }
+          : { ok: false as const, message: '找不到对应的 package.json' }
+      } catch (error) {
+        return { ok: false as const, message: errorMessage(error) }
       }
     }
   )
