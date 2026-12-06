@@ -180,6 +180,7 @@ export function mount(): void {
   let error = ''
   let query = ''
   let runningKey = ''
+  let runSequence = 0
   let runErrors = new Map<string, string>()
   let expanded = new Set<string>()
   let openedLocated = false
@@ -424,6 +425,7 @@ export function mount(): void {
     const current = result
     if (!current || runningKey) return
     const key = scriptKey(pkg, script)
+    const runToken = ++runSequence
     runningKey = key
     runErrors.delete(key)
     render()
@@ -440,7 +442,9 @@ export function mount(): void {
       if (runGeneration !== generation) return
       runErrors.set(key, runError instanceof Error ? runError.message : String(runError))
     } finally {
-      if (runGeneration === generation) {
+      // A refresh may bump `generation` while the terminal request is still in flight; the
+      // spinner must still clear, but an older run must not clear a newer run's spinner.
+      if (runToken === runSequence) {
         runningKey = ''
         render()
       }

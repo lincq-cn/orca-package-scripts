@@ -400,6 +400,67 @@ test('worker scan 为聚焦工作区刷新状态栏脚本数', async () => {
   await worker.deactivate()
 })
 
+test('worker scan 无 workspaceId 时使用聚焦 context 的分支', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [localWorkspace({ branch: 'main' })], truncated: false },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: 'feature',
+        displayName: 'fixture',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', undefined)
+  if (!result.ok) assert.fail('聚焦工作区应扫描成功')
+  assert.equal(result.workspace.branch, 'feature')
+  await worker.deactivate()
+})
+
+test('worker scan 强制刷新后更新状态栏计数', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [localWorkspace()], truncated: false },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: 'main',
+        displayName: 'fixture',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const first = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
+  if (!first.ok) assert.fail('首次扫描应成功')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+    id: 'scripts',
+    visible: true,
+    text: '4 个脚本',
+    tooltip: '打开 Package Scripts'
+  })
+
+  await writeJson(path.join(workerRoot, 'packages', 'app', 'package.json'), {
+    name: 'app',
+    scripts: {}
+  })
+  const second = await worker.request('packageScripts.scan', {
+    workspaceId: 'w1',
+    force: true
+  })
+  if (!second.ok) assert.fail('强制扫描应成功')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+    id: 'scripts',
+    visible: true,
+    text: '3 个脚本',
+    tooltip: '打开 Package Scripts'
+  })
+  await worker.deactivate()
+})
+
 test('worker scan 用请求分支覆盖滞后的 workspace.list', async () => {
   const host = mockHost({
     results: {

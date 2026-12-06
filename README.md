@@ -9,7 +9,7 @@ Orca 插件：递归扫描工作区里的 `package.json`，按包分组列出 `s
 从本地目录安装正式版本（不是 `dev load` 的开发插件）：
 
 ```sh
-git add -A && git commit -m "release: v1.1.7"
+git add -A && git commit -m "release: v1.1.8"
 orca plugin install .
 ```
 
@@ -72,6 +72,7 @@ orca plugin shot . --editor ./test/fixtures/basic/package.json
 
 ## 限制
 
+- Orca 1.4.291 的 `customEditors`、`commands` 与 `statusBarItems` 都是静态贡献，不能按工作区内容动态注册或移除。没有 npm scripts 时状态栏项会隐藏，但 **Package Scripts 仍会出现在 `package.json` 的 Open With 与命令面板**；这是 Orca 当前 manifest 能力的硬限制，不是插件可以绕过的。要做到完全零入口，只能禁用插件，那样也就无法在存在脚本时打开视图。
 - 仅支持本地工作区；SSH / runtime 工作区不会显示状态栏项，视图会显示“仅支持本地工作区”。
 - 没有自动文件监听：修改 `package.json` 后需要点视图右上角的刷新；切换工作区/分支或修改本插件设置时同样会重新扫描。
 - 视图是只读的，不编辑 `package.json`；不要在这个视图里改文件，源码编辑器仍是 `package.json` 的默认打开方式。

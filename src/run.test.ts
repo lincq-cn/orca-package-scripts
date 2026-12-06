@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, assert, beforeEach, mockHost, mountWorker, test } from 'orca/testing'
@@ -138,6 +138,28 @@ test('run 拒绝路径穿越与 node_modules', async () => {
   if (inNodeModules.ok) assert.fail('node_modules 目录应被拒绝')
   assert.equal(inNodeModules.code, 'package_not_found')
 
+  await worker.deactivate()
+})
+
+test('run 拒绝指向工作区外的目录符号链接', async () => {
+  const outside = await mkdtemp(path.join(tmpdir(), 'orca-pkg-outside-'))
+  tempDirs.push(outside)
+  await writeJson(path.join(outside, 'package.json'), {
+    name: 'outside',
+    scripts: { escaped: 'node escaped.js' }
+  })
+  await symlink(outside, path.join(root, 'linked'), 'dir')
+
+  const host = createHost()
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.run', {
+    workspaceId: 'w1',
+    packageDir: path.join(root, 'linked'),
+    script: 'escaped'
+  })
+
+  if (result.ok) assert.fail('工作区外的符号链接应被拒绝')
+  assert.equal(result.code, 'package_not_found')
   await worker.deactivate()
 })
 

@@ -2,7 +2,7 @@
 // because the manifest contributes a status bar item. No build step.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
@@ -33,9 +33,16 @@ type WorkspaceRow = {
 type CachedScan = { key: string; result: ScanOk }
 
 const SCAN_CACHE_LIMIT = 8
+const OPEN_EDITOR_TIMEOUT_MS = 10_000
 const scanCache = new Map<string, CachedScan>()
 /** The focused workspace the status bar item currently describes. */
 let statusKey: string | null = null
+/** Bumped by every status-bar write or refresh; stale async work checks it before writing. */
+let statusSequence = 0
+
+function statusKeyFor(workspaceId: string, branch: string | null | undefined): string {
+  return `${workspaceId}\0${branch ?? ''}`
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -47,15 +54,6 @@ async function findWorkspace(
 ): Promise<WorkspaceRow | undefined> {
   const { workspaces } = await orca.host.call('workspace.list')
   return workspaces.find((workspace) => workspace.id === workspaceId)
-}
-
-async function resolveWorkspace(
-  orca: OrcaWorkerApi,
-  workspaceId?: string
-): Promise<WorkspaceRow | undefined> {
-  if (workspaceId) return findWorkspace(orca, workspaceId)
-  const context = await orca.host.call('workspace.readContext')
-  return context?.workspaceId ? findWorkspace(orca, context.workspaceId) : undefined
 }
 
 /** `hostId` 为 null 或 `local` 才是本机工作区；`ssh:*` / `runtime:*` 都算远程。 */
@@ -142,7 +140,8 @@ async function locatePackage(scan: ScanOk, text: string): Promise<string | undef
   return undefined
 }
 
-async function hideStatusBar(orca: OrcaWorkerApi): Promise<void> {
+async function hideStatusBar(orca: OrcaWorkerApi, token = statusSequence): Promise<void> {
+  if (token !== statusSequence) return
   try {
     await orca.host.call('statusBar.update', { id: 'scripts', visible: false })
   } catch {
@@ -151,16 +150,41 @@ async function hideStatusBar(orca: OrcaWorkerApi): Promise<void> {
 }
 
 /** Shows the focused workspace's script count, or hides the item when there is nothing to run. */
-async function showScriptCount(orca: OrcaWorkerApi, scriptCount: number): Promise<void> {
+async function showScriptCount(
+  orca: OrcaWorkerApi,
+  scriptCount: number,
+  token = statusSequence
+): Promise<void> {
   if (scriptCount === 0) {
-    await hideStatusBar(orca)
+    await hideStatusBar(orca, token)
     return
   }
+  if (token !== statusSequence) return
   await orca.host.call('statusBar.update', {
     id: 'scripts',
     visible: true,
     text: `${scriptCount} 个脚本`,
     tooltip: '打开 Package Scripts'
+  })
+}
+
+function scriptCountOf(result: ScanOk): number {
+  return result.packages.reduce((sum, pkg) => sum + pkg.scripts.length, 0)
+}
+
+/** Applies a just-finished scan to the status bar only when it describes the focused checkout. */
+function updateStatusFromScan(
+  orca: OrcaWorkerApi,
+  result: ScanOk,
+  focusedWorkspaceId: string | undefined,
+  focusedBranch: string | null | undefined
+): void {
+  if (focusedWorkspaceId !== result.workspace.id || focusedBranch !== result.workspace.branch) return
+  const token = ++statusSequence
+  statusKey = statusKeyFor(result.workspace.id, result.workspace.branch)
+  void showScriptCount(orca, scriptCountOf(result), token).catch((error) => {
+    if (token !== statusSequence) return
+    orca.log(`Package Scripts 状态栏更新失败：${errorMessage(error)}`)
   })
 }
 
@@ -170,21 +194,24 @@ async function showScriptCount(orca: OrcaWorkerApi, scriptCount: number): Promis
  * until the workspace, branch or settings change.
  */
 async function refreshStatusBar(orca: OrcaWorkerApi, force = false): Promise<void> {
+  const token = ++statusSequence
   try {
     const context = await orca.host.call('workspace.readContext')
+    if (token !== statusSequence) return
     if (!context?.workspaceId) {
       statusKey = null
-      await hideStatusBar(orca)
+      await hideStatusBar(orca, token)
       return
     }
-    const key = `${context.workspaceId}\0${context.branch}`
+    const key = statusKeyFor(context.workspaceId, context.branch)
     if (!force && key === statusKey) return
     statusKey = key
 
     const workspace = await findWorkspace(orca, context.workspaceId)
+    if (token !== statusSequence) return
     if (!workspace || !isLocalHost(workspace.hostId)) {
       statusKey = null
-      await hideStatusBar(orca)
+      await hideStatusBar(orca, token)
       return
     }
 
@@ -194,11 +221,12 @@ async function refreshStatusBar(orca: OrcaWorkerApi, force = false): Promise<voi
       workspace.branch === context.branch ? workspace : { ...workspace, branch: context.branch },
       force
     )
-    const scriptCount = result.packages.reduce((sum, pkg) => sum + pkg.scripts.length, 0)
-    await showScriptCount(orca, scriptCount)
+    if (token !== statusSequence) return
+    await showScriptCount(orca, scriptCountOf(result), token)
   } catch (error) {
+    if (token !== statusSequence) return
     statusKey = null
-    await hideStatusBar(orca)
+    await hideStatusBar(orca, token)
     orca.log(`Package Scripts 状态栏更新失败：${errorMessage(error)}`)
   }
 }
@@ -223,13 +251,25 @@ function orcaCliPath(): string {
 
 function openWithCli(filePath: string): Promise<void> {
   return new Promise((resolve, reject) => {
+    let settled = false
     const child = spawn(orcaCliPath(), ['plugin', 'open', pluginKey(), '--editor', filePath], {
       stdio: 'ignore'
     })
-    child.once('error', reject)
+    const finish = (error?: Error): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (error) reject(error)
+      else resolve()
+    }
+    const timer = setTimeout(() => {
+      child.kill()
+      finish(new Error('打开编辑器超时'))
+    }, OPEN_EDITOR_TIMEOUT_MS)
+    child.once('error', (error) => finish(error))
     child.once('close', (code) => {
-      if (code === 0) resolve()
-      else reject(new Error(`打开编辑器失败（退出码 ${code ?? 'unknown'}）`))
+      if (code === 0) finish()
+      else finish(new Error(`打开编辑器失败（退出码 ${code ?? 'unknown'}）`))
     })
   })
 }
@@ -243,8 +283,8 @@ async function openInEditor(orca: OrcaWorkerApi): Promise<string> {
   if (!isLocalHost(workspace.hostId)) throw new Error('仅支持本地工作区')
 
   // Workspaces without a root package.json (common in monorepos) still deserve an entry
-  // point. Reuse the cached scan and open the first package that actually has scripts.
-  const scan = await scanWorkspace(orca, workspace, false)
+  // point. Refresh first so a package whose last script was removed is not opened from cache.
+  const scan = await scanWorkspace(orca, workspace, true)
   const target = scan.packages[0]
   if (!target) throw new Error('没有 npm scripts')
   const packageJson = path.join(target.dir, 'package.json')
@@ -262,29 +302,35 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle(
     'packageScripts.scan',
     async (input, context): Promise<ScanResult> => {
-      const workspaceId = input?.workspaceId
       try {
-        const workspace = await resolveWorkspace(orca, workspaceId)
+        const focused = await orca.host.call('workspace.readContext')
+        const workspaceId = input?.workspaceId ?? focused?.workspaceId
+        if (!workspaceId) {
+          return { ok: false, code: 'workspace_not_found', message: '没有打开的工作区' }
+        }
+        const workspace = await findWorkspace(orca, workspaceId)
         if (!workspace) {
           return {
             ok: false,
             code: 'workspace_not_found',
-            message: workspaceId ? `找不到工作区：${workspaceId}` : '没有打开的工作区'
+            message: `找不到工作区：${workspaceId}`
           }
         }
         if (!isLocalHost(workspace.hostId)) {
           return { ok: false, code: 'unsupported_host', message: '仅支持本地工作区' }
         }
+        // The focused context carries the authoritative branch; workspace.list can lag.
+        const contextBranch =
+          focused?.workspaceId === workspaceId ? focused.branch : undefined
+        const branch = input?.branch ?? contextBranch
         const target =
-          workspaceId !== undefined &&
-          input?.branch !== undefined &&
-          input.branch !== workspace.branch
-            ? { ...workspace, branch: input.branch }
+          branch !== undefined && branch !== workspace.branch
+            ? { ...workspace, branch }
             : workspace
         const result = await scanWorkspace(orca, target, input?.force === true, context.signal)
-        // Let the status bar re-read the focused branch and cache key on its own; this
-        // request must return as soon as the scan is done.
-        if (result.ok) void refreshStatusBar(orca)
+        if (result.ok) {
+          updateStatusFromScan(orca, result, focused?.workspaceId, focused?.branch)
+        }
         return result
       } catch (error) {
         return { ok: false, code: 'scan_failed', message: errorMessage(error) }
@@ -339,7 +385,33 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
         const dir = validated.dir
 
-        const target = await readPackageJsonFile(path.join(dir, 'package.json'), [])
+        // Real paths keep a workspace symlink from pointing the reader at a package outside it.
+        let realRoot: string
+        let realDir: string
+        let packageJsonPath: string
+        try {
+          realRoot = await realpath(root)
+          realDir = await realpath(dir)
+          packageJsonPath = await realpath(path.join(realDir, 'package.json'))
+        } catch {
+          return {
+            ok: false,
+            code: 'package_not_found',
+            message: `找不到 package.json：${dir}`
+          }
+        }
+        if (
+          (realDir !== realRoot && !realDir.startsWith(realRoot + path.sep)) ||
+          !packageJsonPath.startsWith(realRoot + path.sep)
+        ) {
+          return {
+            ok: false,
+            code: 'package_not_found',
+            message: `找不到 package.json：${dir}`
+          }
+        }
+
+        const target = await readPackageJsonFile(packageJsonPath, [])
         if (!target) {
           return {
             ok: false,
@@ -389,6 +461,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.events.on('workspace.changed', ({ context }) => {
     if (!context?.workspaceId) {
+      statusSequence += 1
       statusKey = null
       void hideStatusBar(orca)
       return
