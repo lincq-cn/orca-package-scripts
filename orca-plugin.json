@@ -3,8 +3,8 @@
   "execution": "trusted-worker",
   "id": "package-scripts",
   "name": "Package Scripts",
-  "version": "1.0.4",
-  "description": "扫描工作区里的 package.json，按包分组列出 scripts，点一下即可在终端中运行。",
+  "version": "1.1.0",
+  "description": "在状态栏一键打开 Package Scripts，按包分组列出 package.json 里的 scripts，点一下即可在终端中运行。",
   "author": {
     "name": "林垂铨",
     "url": "https://www.lincq.cn"
@@ -15,12 +15,12 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "Package Scripts 插件封面：左侧为标题与功能说明，右侧为按包分组的面板示意。"
+    "alt": "Package Scripts 插件封面：左侧为标题与功能说明，右侧为按包分组的脚本视图示意。"
   },
   "screenshots": [
     {
       "path": "assets/screenshot.png",
-      "alt": "Package Scripts 面板在 Orca 右侧栏中列出工作区里的 package.json 与可运行脚本。",
+      "alt": "Package Scripts 编辑器视图列出工作区里的 package.json 与可运行脚本。",
       "caption": "按包分组，点击播放按钮即可运行脚本。",
       "theme": "dark"
     }
@@ -42,13 +42,39 @@
     }
   ],
   "contributes": {
-    "panels": [
+    "commands": [
+      {
+        "id": "packageScripts.open",
+        "title": "打开 Package Scripts",
+        "when": "workspace"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "scripts",
+        "text": "Package Scripts",
+        "icon": "package",
+        "tone": "neutral",
+        "tooltip": "打开 Package Scripts",
+        "command": "packageScripts.open"
+      }
+    ],
+    "customEditors": [
       {
         "id": "scripts",
         "title": "Package Scripts",
-        "icon": "package",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "icon": "assets/icon.png",
+        "filenames": [
+          "package.json"
+        ],
+        "entry": "editor/main.ts",
+        "priority": "option",
+        "frame": "isolated"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
       }
     ],
     "settings": [

@@ -1,5 +1,8 @@
-// The plugin's own worker. Orca starts it on the panel's first plugin.request and transpiles
-// this file when it loads: no build step.
+// The plugin's own worker. Orca starts it when the plugin is enabled and keeps it running
+// because the manifest contributes a status bar item. No build step.
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { access } from 'node:fs/promises'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
@@ -19,13 +22,40 @@ import {
   type ScanSettings
 } from './protocol'
 
+type ScanOk = Extract<ScanResult, { ok: true }>
+type WorkspaceRow = {
+  id: string
+  name: string
+  path: string
+  branch: string | null
+  hostId: string | null
+}
+type CachedScan = { key: string; result: ScanOk }
+
+const SCAN_CACHE_LIMIT = 8
+const scanCache = new Map<string, CachedScan>()
+/** The focused workspace the status bar item currently describes. */
+let statusKey: string | null = null
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function findWorkspace(orca: OrcaWorkerApi, workspaceId: string) {
+async function findWorkspace(
+  orca: OrcaWorkerApi,
+  workspaceId: string
+): Promise<WorkspaceRow | undefined> {
   const { workspaces } = await orca.host.call('workspace.list')
   return workspaces.find((workspace) => workspace.id === workspaceId)
+}
+
+async function resolveWorkspace(
+  orca: OrcaWorkerApi,
+  workspaceId?: string
+): Promise<WorkspaceRow | undefined> {
+  if (workspaceId) return findWorkspace(orca, workspaceId)
+  const context = await orca.host.call('workspace.readContext')
+  return context?.workspaceId ? findWorkspace(orca, context.workspaceId) : undefined
 }
 
 /** `hostId` 为 null 或 `local` 才是本机工作区；`ssh:*` / `runtime:*` 都算远程。 */
@@ -40,50 +70,173 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ScanSettings> {
   return normalizeScanSettings({ packageManager, exclude, excludeScripts })
 }
 
+function cacheScan(workspaceId: string, entry: CachedScan): void {
+  scanCache.delete(workspaceId)
+  scanCache.set(workspaceId, entry)
+  while (scanCache.size > SCAN_CACHE_LIMIT) {
+    const oldest = scanCache.keys().next().value
+    if (oldest === undefined) break
+    scanCache.delete(oldest)
+  }
+}
+
+async function scanWorkspace(
+  orca: OrcaWorkerApi,
+  workspace: WorkspaceRow,
+  force: boolean,
+  signal?: AbortSignal
+): Promise<ScanOk> {
+  const settings = await readSettings(orca)
+  const key = JSON.stringify([workspace.branch ?? '', settings])
+  if (!force) {
+    const cached = scanCache.get(workspace.id)
+    if (cached?.key === key) return cached.result
+  }
+
+  const result = await scanPackages({
+    root: workspace.path,
+    exclude: settings.exclude,
+    excludeScripts: settings.excludeScripts,
+    packageManager: settings.packageManager,
+    maxPackages: 300,
+    maxScripts: 2000,
+    timeBudgetMs: 10_000,
+    signal
+  })
+  const answer: ScanOk = {
+    ok: true,
+    workspace: {
+      id: workspace.id,
+      name: workspace.name,
+      path: workspace.path,
+      hostId: workspace.hostId
+    },
+    ...result
+  }
+  // 空结果不缓存：新增脚本后，重新打开视图或刷新就能立即看到。
+  if (answer.packages.length > 0) cacheScan(workspace.id, { key, result: answer })
+  else scanCache.delete(workspace.id)
+  return answer
+}
+
+async function hideStatusBar(orca: OrcaWorkerApi): Promise<void> {
+  try {
+    await orca.host.call('statusBar.update', { id: 'scripts', visible: false })
+  } catch {
+    // The status bar is a convenience; a host that cannot update it must not break scanning.
+  }
+}
+
 /**
- * 注册 packageScripts.scan 与 packageScripts.run 两个面板请求处理器。
+ * Keeps the status bar item present only while the focused workspace has runnable scripts.
+ * The worker stays alive because of `contributes.statusBarItems`, so one scan is enough
+ * until the workspace, branch or settings change.
+ */
+async function refreshStatusBar(orca: OrcaWorkerApi, force = false): Promise<void> {
+  try {
+    const context = await orca.host.call('workspace.readContext')
+    if (!context?.workspaceId) {
+      statusKey = null
+      await hideStatusBar(orca)
+      return
+    }
+    const key = `${context.workspaceId}\0${context.branch}`
+    if (!force && key === statusKey) return
+    statusKey = key
+
+    const workspace = await findWorkspace(orca, context.workspaceId)
+    if (!workspace || !isLocalHost(workspace.hostId)) {
+      await hideStatusBar(orca)
+      return
+    }
+
+    const result = await scanWorkspace(orca, workspace, force)
+    const scriptCount = result.packages.reduce((sum, pkg) => sum + pkg.scripts.length, 0)
+    if (scriptCount === 0) {
+      await hideStatusBar(orca)
+      return
+    }
+    await orca.host.call('statusBar.update', {
+      id: 'scripts',
+      visible: true,
+      text: `${scriptCount} 个脚本`,
+      tooltip: '打开 Package Scripts'
+    })
+  } catch (error) {
+    statusKey = null
+    await hideStatusBar(orca)
+    orca.log(`Package Scripts 状态栏更新失败：${errorMessage(error)}`)
+  }
+}
+
+/** The installed plugin key, derived from `.../plugins/<key>/<hash>/src/worker.ts`. */
+function pluginKey(): string {
+  try {
+    const match = /\/plugins\/([^/]+)\//.exec(decodeURIComponent(new URL(import.meta.url).pathname))
+    if (match?.[1]) return match[1]
+  } catch {
+    // Fall through to the local folder install identity.
+  }
+  return 'local.package-scripts'
+}
+
+function orcaCliPath(): string {
+  const configured = process.env.ORCA_CLI_PATH
+  if (configured) return configured
+  const macApp = '/Applications/Orca.app/Contents/Resources/bin/orca'
+  return existsSync(macApp) ? macApp : 'orca'
+}
+
+function openWithCli(filePath: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(orcaCliPath(), ['plugin', 'open', pluginKey(), '--editor', filePath], {
+      detached: true,
+      stdio: 'ignore'
+    })
+    child.once('error', reject)
+    child.once('spawn', () => {
+      child.unref()
+      resolve()
+    })
+  })
+}
+
+/** Opens package.json in this plugin's custom editor, without creating any file in the project. */
+async function openInEditor(orca: OrcaWorkerApi): Promise<string> {
+  const context = await orca.host.call('workspace.readContext')
+  if (!context?.workspaceId) throw new Error('没有打开的工作区')
+  const workspace = await findWorkspace(orca, context.workspaceId)
+  if (!workspace) throw new Error('找不到当前工作区')
+  if (!isLocalHost(workspace.hostId)) throw new Error('仅支持本地工作区')
+  const packageJson = path.join(workspace.path, 'package.json')
+  await access(packageJson)
+  await openWithCli(packageJson)
+  return '已打开 Package Scripts'
+}
+
+/**
+ * 注册扫描/运行请求、状态栏入口与工作区事件。
  * @Author: lcq
  * @AI: Claude Code | Anthropic
  */
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle(
     'packageScripts.scan',
-    async ({ workspaceId }, context): Promise<ScanResult> => {
+    async (input, context): Promise<ScanResult> => {
+      const workspaceId = input?.workspaceId
       try {
-        const workspace = await findWorkspace(orca, workspaceId)
+        const workspace = await resolveWorkspace(orca, workspaceId)
         if (!workspace) {
           return {
             ok: false,
             code: 'workspace_not_found',
-            message: `找不到工作区：${workspaceId}`
+            message: workspaceId ? `找不到工作区：${workspaceId}` : '没有打开的工作区'
           }
         }
         if (!isLocalHost(workspace.hostId)) {
           return { ok: false, code: 'unsupported_host', message: '仅支持本地工作区' }
         }
-
-        const settings = await readSettings(orca)
-        const result = await scanPackages({
-          root: workspace.path,
-          exclude: settings.exclude,
-          excludeScripts: settings.excludeScripts,
-          packageManager: settings.packageManager,
-          maxPackages: 300,
-          maxScripts: 2000,
-          timeBudgetMs: 10_000,
-          signal: context.signal
-        })
-
-        return {
-          ok: true,
-          workspace: {
-            id: workspace.id,
-            name: workspace.name,
-            path: workspace.path,
-            hostId: workspace.hostId
-          },
-          ...result
-        }
+        return await scanWorkspace(orca, workspace, input?.force === true, context.signal)
       } catch (error) {
         return { ok: false, code: 'scan_failed', message: errorMessage(error) }
       }
@@ -162,4 +315,24 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
   )
+
+  orca.commands.register('packageScripts.open', async () => openInEditor(orca))
+
+  orca.events.on('workspace.changed', ({ context }) => {
+    if (!context?.workspaceId) {
+      statusKey = null
+      void hideStatusBar(orca)
+      return
+    }
+    void refreshStatusBar(orca)
+  })
+
+  orca.settings.onDidChange((change) => {
+    if (!SCAN_SETTING_KEYS.some((key) => key === change.key)) return
+    scanCache.clear()
+    statusKey = null
+    void refreshStatusBar(orca, true)
+  })
+
+  void refreshStatusBar(orca)
 }

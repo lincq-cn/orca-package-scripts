@@ -1,6 +1,6 @@
 # Package Scripts
 
-Orca 右侧栏插件：递归扫描工作区里的 `package.json`，按包分组列出 `scripts`，点一下即可在终端里运行。面板入口是 `src/panel.tsx`，插件自己的 worker 是 `src/worker.ts`，`src/protocol.ts` 定义两端的请求与结果类型。Orca 加载时直接转译这两个文件，没有构建步骤：保存即重载（worker 重载会丢内存状态）。
+Orca 插件：递归扫描工作区里的 `package.json`，按包分组列出 `scripts`，点一下即可在终端里运行。入口是状态栏的 **Package Scripts**；点击后打开包脚本视图（Orca 自定义编辑器），不会在项目里创建任何文件，也不需要 `.orca/package-scripts.package-scripts` 之类的载体。
 
 ![Package Scripts 封面](assets/cover.png)
 
@@ -9,7 +9,7 @@ Orca 右侧栏插件：递归扫描工作区里的 `package.json`，按包分组
 从本地目录安装正式版本（不是 `dev load` 的开发插件）：
 
 ```sh
-git add -A && git commit -m "release: v1.0.0"
+git add -A && git commit -m "release: v1.1.0"
 orca plugin install .
 ```
 
@@ -19,6 +19,13 @@ orca plugin install .
 
 发布到 catalog 时用 `orca plugin release-entry . --json` 生成 release 条目；`repository` 指向 `https://github.com/lincq-cn/orca-package-scripts`，从该 Git 仓库安装时 publisher 会按仓库 owner 派生为 `lincq-cn`。
 
+## 入口与视图
+
+- 插件 worker 在启动时扫描当前聚焦的工作区；只有存在 npm scripts 时才显示状态栏项 **N 个脚本**。
+- 点击状态栏项，或从命令面板执行 **打开 Package Scripts**，会通过 Orca CLI 用本插件的自定义编辑器打开当前工作区的 `package.json`。
+- 也可以在编辑器的 **Open With** 里选择 **Package Scripts**；因为 `package.json` 默认仍由 Orca 源码编辑器打开，所以这里使用 `priority: "option"`。
+- 没有脚本的项目不显示状态栏项；没有打开的工作区或远程工作区也不会显示。
+
 ## 功能
 
 - 递归扫描工作区里的 `package.json`，自动跳过 `node_modules`、`.vscode-test`、`.git` 和以 `.` 开头的目录。
@@ -26,9 +33,9 @@ orca plugin install .
 - 每个脚本右侧的播放按钮会在新终端中运行它；终端 cwd 是脚本所属包的目录，根包则是工作区根目录。
 - 扫描上限为 300 个包 / 2000 个脚本 / 10 秒；达到上限时返回已收集的部分结果并标记“已截断”。
 - 读取失败的 `package.json` 记入警告，不影响其余包。
-- 最近一次成功扫描按工作区分支缓存：关闭再打开面板会先把缓存同步上屏，再异步确认设置是否变化；缓存命中不启动 worker、不重复扫描。手动刷新、切换分支或修改本插件设置时强制重扫。
-- 工作区没有 npm scripts 时不渲染任何插件内容；如果有读取警告，则保留正常视图显示警告。
-- 为了不触发 Orca 的节点上限，面板一次最多渲染 400 个脚本行；警告最多显示 20 条，搜索最多返回 200 条。
+- 视图一次最多渲染 400 个脚本行；警告最多显示 20 条，搜索最多返回 200 条；命令文本超过 300 字符会截断。
+- 最近一次成功扫描由 worker 按“工作区分支 + 三项设置”缓存：重新打开视图不会重新扫描，状态栏与视图共用同一份结果；手动刷新、切换分支/工作区或修改本插件设置时强制重扫。
+- 没有 npm scripts 时不显示状态栏项，也不缓存空结果；之后新增脚本，重新聚焦工作区或点刷新即可看到。
 
 运行命令固定为：
 
@@ -42,32 +49,33 @@ cd '<包目录>' && <pm> run '<脚本>'
 
 - `packageManager`（默认 `auto`）：`auto` 时依次取包自己的 `packageManager` 字段、根 `package.json` 的 `packageManager` 字段，再从包目录向上到工作区根按 npm → pnpm → yarn → bun 的顺序探测 lockfile；都没有则回退 `npm`。也可以直接固定为 `npm` / `pnpm` / `yarn` / `bun`。
 - `exclude`：每行一个 glob，匹配 **`package.json` 所在目录相对工作区根的路径**（POSIX 分隔符，根包为空字符串）。只写 `packages/legacy` 时仅排除 `packages/legacy/package.json` 本身，它下面的子目录仍会被扫描；写 `packages/legacy/**` 才会连同后代一起排除。`**` 可跨 `/`，`*` 与 `?` 不跨 `/`。`node_modules`、`.vscode-test`、`.git` 始终排除。
-- `excludeScripts`：每行一个正则，匹配 **脚本的命令值，不是脚本名**，命中的脚本不显示。例如 `^vitest` 隐藏所有命令以 `vitest` 开头的脚本；`--watch` 隐藏命令里含该参数的任何脚本。无效正则会出现在面板的警告里。
+- `excludeScripts`：每行一个正则，匹配 **脚本的命令值，不是脚本名**，命中的脚本不显示。例如 `^vitest` 隐藏所有命令以 `vitest` 开头的脚本；`--watch` 隐藏命令里含该参数的任何脚本。无效正则会出现在视图的警告里。
 
-![Package Scripts 面板](assets/screenshot.png)
+![Package Scripts 编辑器视图](assets/screenshot.png)
 
 ## 开发
 
 ```sh
 pnpm install
-orca plugin types .     # 生成 .orca/types/ 下的 Orca 类型
-pnpm typecheck          # orca plugin types . + tsc --noEmit
-orca plugin test .      # 跑 src/*.test.ts(x)
-orca plugin check .     # 用 src/panel.check.ts 的 empty / loaded / remote 场景渲染面板
-orca plugin dev watch . # 把当前目录加载进 Orca，打印日志与重载信息，Ctrl-C 卸载
+orca plugin types .      # 生成 .orca/types/ 下的 Orca 类型
+pnpm typecheck           # orca plugin types . + tsc --noEmit
+orca plugin test .       # 跑 src/*.test.ts
+orca plugin check .      # 校验 manifest 与自定义编辑器入口
+orca plugin dev watch .  # 把当前目录加载进 Orca，打印日志与重载信息，Ctrl-C 卸载
+orca plugin shot . --editor ./test/fixtures/basic/package.json
 ```
 
-`orca plugin test .` 覆盖扫描（`src/scan.test.ts`）、worker 的 run 流程（`src/run.test.ts`）与面板（`src/panel.test.tsx`）；`orca plugin check .` 用 `test/fixtures/basic` 渲染 loaded 场景，用 `test/fixtures/empty` 渲染无脚本场景。
+`orca plugin test .` 覆盖扫描（`src/scan.test.ts`）与 worker 的 run 流程（`src/run.test.ts`）。`orca plugin check .` 会检查 `editor/main.ts` 入口与 manifest 贡献点。
 
-首次加载时 Orca 会要求批准（插件以 trusted-worker 方式用你的用户权限运行），第一次 `plugin.request` 可能返回 `approval_required`；请在 Orca 中手动批准，批准前无法使用面板。
+首次加载时 Orca 会要求批准（插件以 trusted-worker 方式用你的用户权限运行），第一次 `plugin.request` 可能返回 `approval_required`；请在 Orca 中手动批准，批准前无法使用状态栏入口。
 
 ## 限制
 
-- 仅支持本地工作区；SSH / runtime 工作区会显示“仅支持本地工作区”。
-- Orca 的面板贡献是静态的，不能按工作区动态移除右侧栏 tab；没有 npm scripts 时插件不渲染任何内容，但 tab 本身仍由 Orca 显示。
-- 没有自动文件监听：修改 `package.json` 后需要手动点刷新；没有脚本时面板不缓存空结果，重新打开面板也会重扫；切换工作区/分支或修改本插件设置时同样会重新扫描。
+- 仅支持本地工作区；SSH / runtime 工作区不会显示状态栏项，视图会显示“仅支持本地工作区”。
+- 没有自动文件监听：修改 `package.json` 后需要点视图右上角的刷新；切换工作区/分支或修改本插件设置时同样会重新扫描。
+- 视图是只读的，不编辑 `package.json`；不要在这个视图里改文件，源码编辑器仍是 `package.json` 的默认打开方式。
 - 没有 `install` 伪任务，只列出并运行 `package.json` 里真实存在的 scripts。
-- 没有“跳转到 package.json”的动作。
+- 没有“跳转到 package.json”的动作；需要编辑时用 Open With 选择源码编辑器或直接打开文件。
 - 没有停止脚本的动作，需要在终端里自行停止。
 - 运行命令使用 POSIX shell 引号规则，仅支持 macOS / Linux。
 

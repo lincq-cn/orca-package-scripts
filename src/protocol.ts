@@ -80,7 +80,11 @@ export type RunResult =
 
 declare module 'orca' {
   interface PluginRequests {
-    'packageScripts.scan': { input: { workspaceId: string }; output: ScanResult }
+    /** 不传 workspaceId 时扫描当前聚焦的工作区；force 跳过 worker 缓存。 */
+    'packageScripts.scan': {
+      input: { workspaceId?: string; force?: boolean } | undefined
+      output: ScanResult
+    }
     'packageScripts.run': {
       input: { workspaceId: string; packageDir: string; script: string }
       output: RunResult
