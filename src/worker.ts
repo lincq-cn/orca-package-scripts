@@ -147,11 +147,17 @@ async function refreshStatusBar(orca: OrcaWorkerApi, force = false): Promise<voi
 
     const workspace = await findWorkspace(orca, context.workspaceId)
     if (!workspace || !isLocalHost(workspace.hostId)) {
+      statusKey = null
       await hideStatusBar(orca)
       return
     }
 
-    const result = await scanWorkspace(orca, workspace, force)
+    // The context branch is authoritative for the focused checkout; workspace.list can lag.
+    const result = await scanWorkspace(
+      orca,
+      workspace.branch === context.branch ? workspace : { ...workspace, branch: context.branch },
+      force
+    )
     const scriptCount = result.packages.reduce((sum, pkg) => sum + pkg.scripts.length, 0)
     if (scriptCount === 0) {
       await hideStatusBar(orca)
