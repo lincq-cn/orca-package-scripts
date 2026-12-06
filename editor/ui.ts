@@ -184,6 +184,7 @@ export function mount(): void {
   let expanded = new Set<string>()
   let generation = 0
   let currentBranch = ''
+  let boundWorkspaceId: string | undefined
 
   const setMeta = (text: string): void => {
     meta.textContent = text
@@ -367,7 +368,10 @@ export function mount(): void {
     error = ''
     render()
     try {
-      const next = await orca.plugin.request('packageScripts.scan', { force })
+      const next = await orca.plugin.request('packageScripts.scan', {
+        ...(boundWorkspaceId ? { workspaceId: boundWorkspaceId } : {}),
+        force
+      })
       if (requestGeneration !== generation) return
       if (!next.ok) {
         result = null
@@ -376,6 +380,7 @@ export function mount(): void {
         return
       }
       result = next
+      boundWorkspaceId = next.workspace.id
       currentBranch = next.workspace.branch ?? ''
       if (!next.truncated && next.packages.length > 0 && expanded.size === 0) {
         expanded.add(next.packages[0].dir)

@@ -128,6 +128,24 @@ async function hideStatusBar(orca: OrcaWorkerApi): Promise<void> {
   }
 }
 
+/** Shows the focused workspace's script count, or hides the item when there is nothing to run. */
+async function showScriptCount(orca: OrcaWorkerApi, scriptCount: number): Promise<void> {
+  if (scriptCount === 0) {
+    await hideStatusBar(orca)
+    return
+  }
+  try {
+    await orca.host.call('statusBar.update', {
+      id: 'scripts',
+      visible: true,
+      text: `${scriptCount} 个脚本`,
+      tooltip: '打开 Package Scripts'
+    })
+  } catch (error) {
+    orca.log(`Package Scripts 状态栏更新失败：${errorMessage(error)}`)
+  }
+}
+
 /**
  * Keeps the status bar item present only while the focused workspace has runnable scripts.
  * The worker stays alive because of `contributes.statusBarItems`, so one scan is enough
@@ -159,16 +177,7 @@ async function refreshStatusBar(orca: OrcaWorkerApi, force = false): Promise<voi
       force
     )
     const scriptCount = result.packages.reduce((sum, pkg) => sum + pkg.scripts.length, 0)
-    if (scriptCount === 0) {
-      await hideStatusBar(orca)
-      return
-    }
-    await orca.host.call('statusBar.update', {
-      id: 'scripts',
-      visible: true,
-      text: `${scriptCount} 个脚本`,
-      tooltip: '打开 Package Scripts'
-    })
+    await showScriptCount(orca, scriptCount)
   } catch (error) {
     statusKey = null
     await hideStatusBar(orca)
@@ -248,7 +257,22 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (!isLocalHost(workspace.hostId)) {
           return { ok: false, code: 'unsupported_host', message: '仅支持本地工作区' }
         }
-        return await scanWorkspace(orca, workspace, input?.force === true, context.signal)
+        const result = await scanWorkspace(orca, workspace, input?.force === true, context.signal)
+        if (result.ok) {
+          // A manual refresh can add the first script to a workspace whose status item is hidden.
+          // Status updates are best-effort and must not turn a successful scan into an error.
+          try {
+            const focused = await orca.host.call('workspace.readContext')
+            if (focused?.workspaceId === result.workspace.id) {
+              statusKey = `${result.workspace.id}\0${focused.branch ?? ''}`
+              const scriptCount = result.packages.reduce((sum, pkg) => sum + pkg.scripts.length, 0)
+              await showScriptCount(orca, scriptCount)
+            }
+          } catch (statusError) {
+            orca.log(`Package Scripts 状态栏更新失败：${errorMessage(statusError)}`)
+          }
+        }
+        return result
       } catch (error) {
         return { ok: false, code: 'scan_failed', message: errorMessage(error) }
       }

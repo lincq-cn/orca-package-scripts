@@ -359,6 +359,43 @@ test('worker scan 拒绝远程工作区', async () => {
   await worker.deactivate()
 })
 
+test('worker scan 为聚焦工作区刷新状态栏脚本数', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'w1',
+            kind: 'folder',
+            name: 'fixture',
+            path: workerRoot,
+            branch: 'main',
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: 'main',
+        displayName: 'fixture',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
+  if (!result.ok) assert.fail('本地工作区应扫描成功')
+
+  assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+    id: 'scripts',
+    visible: true,
+    text: '4 个脚本',
+    tooltip: '打开 Package Scripts'
+  })
+  await worker.deactivate()
+})
+
 test('worker scan 返回包并按设置过滤', async () => {
   const host = mockHost({
     results: {
