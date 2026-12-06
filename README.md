@@ -57,7 +57,7 @@ orca plugin check .     # 用 src/panel.check.ts 的 empty / loaded / remote 场
 orca plugin dev watch . # 把当前目录加载进 Orca，打印日志与重载信息，Ctrl-C 卸载
 ```
 
-`orca plugin test .` 覆盖扫描（`src/scan.test.ts`）、worker 的 run 流程（`src/run.test.ts`）与面板（`src/panel.test.tsx`）；`orca plugin check .` 用 `test/fixtures/basic` 作为本地工作区渲染 loaded 场景。
+`orca plugin test .` 覆盖扫描（`src/scan.test.ts`）、worker 的 run 流程（`src/run.test.ts`）与面板（`src/panel.test.tsx`）；`orca plugin check .` 用 `test/fixtures/basic` 渲染 loaded 场景，用 `test/fixtures/empty` 渲染无脚本场景。
 
 首次加载时 Orca 会要求批准（插件以 trusted-worker 方式用你的用户权限运行），第一次 `plugin.request` 可能返回 `approval_required`；请在 Orca 中手动批准，批准前无法使用面板。
 
@@ -65,7 +65,7 @@ orca plugin dev watch . # 把当前目录加载进 Orca，打印日志与重载�
 
 - 仅支持本地工作区；SSH / runtime 工作区会显示“仅支持本地工作区”。
 - Orca 的面板贡献是静态的，不能按工作区动态移除右侧栏 tab；没有 npm scripts 时插件不渲染任何内容，但 tab 本身仍由 Orca 显示。
-- 没有自动文件监听：修改 `package.json` 后需要手动点刷新；切换工作区/分支或修改本插件设置时也会重新扫描。
+- 没有自动文件监听：修改 `package.json` 后需要手动点刷新；没有脚本时面板不缓存空结果，重新打开面板也会重扫；切换工作区/分支或修改本插件设置时同样会重新扫描。
 - 没有 `install` 伪任务，只列出并运行 `package.json` 里真实存在的 scripts。
 - 没有“跳转到 package.json”的动作。
 - 没有停止脚本的动作，需要在终端里自行停止。
