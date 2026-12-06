@@ -1,0 +1,8 @@
+{
+  "name": "fixtures-root",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "vitest run"
+  }
+}

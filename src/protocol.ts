@@ -41,17 +41,10 @@ export type RunResult =
 
 declare module 'orca' {
   interface PluginRequests {
-    // 模板遗留声明：Task 4 删除 worker.test.ts、Task 5 替换 panel 之前，
-    // 模板的 worker/panel/panel.check 仍引用这些名字，先保留。
-    'counter.get': { output: { total: number } }
-    'counter.add': { input: { by: number }; output: { total: number } }
     'packageScripts.scan': { input: { workspaceId: string }; output: ScanResult }
     'packageScripts.run': {
       input: { workspaceId: string; packageDir: string; script: string }
       output: RunResult
     }
-  }
-  interface PluginPanelEvents {
-    'counter.changed': { total: number }
   }
 }

@@ -1,0 +1,7 @@
+{
+  "name": "@fixtures/app",
+  "private": true,
+  "scripts": {
+    "dev": "vite"
+  }
+}

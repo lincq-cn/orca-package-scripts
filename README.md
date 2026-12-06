@@ -1,14 +1,53 @@
 # Package Scripts
 
-A right-sidebar panel (`src/panel.tsx`) and the plugin's own worker (`src/worker.ts`). The panel asks with `plugin.request`, the worker answers with `orca.panels.handle`, keeps the total in `orca.storage` and tells every open panel with `orca.panels.post`; `src/protocol.ts` types both sides. Orca transpiles both files when they load, so there is no build step: save and the panel or worker reloads (a worker reload drops its in-memory state, so keep what must last in storage). `orca plugin test .` runs `src/panel.test.tsx` and `src/worker.test.ts` in Node with `orca/testing`, and `orca plugin check .` renders the panel with the worker in each `src/panel.check.ts` scenario; `npx tsc -p .` type-checks against the typings `orca plugin types .` writes to `.orca/types/`. With the folder loaded, `orca plugin dev request . counter.add --data '{"by":1}'` calls the worker as the panel does.
+Orca 右侧栏插件：递归扫描工作区里的 `package.json`，按包分组列出 `scripts`，点一下即可在终端里运行。面板入口是 `src/panel.tsx`，插件自己的 worker 是 `src/worker.ts`，`src/protocol.ts` 定义两端的请求与结果类型。Orca 加载时直接转译这两个文件，没有构建步骤：保存即重载（worker 重载会丢内存状态）。
 
-## Develop
+## 功能
+
+- 递归扫描工作区里的 `package.json`，自动跳过 `node_modules`、`.vscode-test`、`.git` 和以 `.` 开头的目录。
+- 按包分组显示脚本；搜索框可跨包匹配脚本名、命令、包名与包目录。
+- 每个脚本右侧的播放按钮会在新终端中运行它；终端 cwd 是脚本所属包的目录，根包则是工作区根目录。
+- 扫描上限为 300 个包 / 2000 个脚本 / 10 秒；达到上限时返回已收集的部分结果并标记“已截断”。
+- 读取失败的 `package.json` 记入警告，不影响其余包。
+
+运行命令固定为：
 
 ```sh
-orca plugin validate .
-orca plugin dev watch .    # loads this folder into Orca and prints its logs and reloads; Ctrl-C unloads it
+cd '<包目录>' && <pm> run '<脚本>'
 ```
 
-Orca names the publisher after where the plugin is installed from: the GitHub or GitLab owner of
-its repository, or `local` for a folder. See
-https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md.
+例如 `cd '/repo/packages/app' && pnpm run 'dev'`。目录和脚本名按 POSIX 单引号规则转义。
+
+## 设置
+
+- `packageManager`（默认 `auto`）：`auto` 时依次取包自己的 `packageManager` 字段、根 `package.json` 的 `packageManager` 字段，再从包目录向上到工作区根按 npm → pnpm → yarn → bun 的顺序探测 lockfile；都没有则回退 `npm`。也可以直接固定为 `npm` / `pnpm` / `yarn` / `bun`。
+- `exclude`：每行一个 glob，匹配 **`package.json` 所在目录相对工作区根的路径**（POSIX 分隔符，根包为空字符串）。只写 `packages/legacy` 时仅排除 `packages/legacy/package.json` 本身，它下面的子目录仍会被扫描；写 `packages/legacy/**` 才会连同后代一起排除。`**` 可跨 `/`，`*` 与 `?` 不跨 `/`。`node_modules`、`.vscode-test`、`.git` 始终排除。
+- `excludeScripts`：每行一个正则，匹配 **脚本的命令值，不是脚本名**，命中的脚本不显示。例如 `^vitest` 隐藏所有命令以 `vitest` 开头的脚本；`--watch` 隐藏命令里含该参数的任何脚本。无效正则会出现在面板的警告里。
+
+## 开发
+
+```sh
+pnpm install
+orca plugin types .     # 生成 .orca/types/ 下的 Orca 类型
+pnpm typecheck          # orca plugin types . + tsc --noEmit
+orca plugin test .      # 跑 src/*.test.ts(x)
+orca plugin check .     # 用 src/panel.check.ts 的 empty / loaded / remote 场景渲染面板
+orca plugin dev watch . # 把当前目录加载进 Orca，打印日志与重载信息，Ctrl-C 卸载
+```
+
+`orca plugin test .` 覆盖扫描（`src/scan.test.ts`）、worker 的 run 流程（`src/run.test.ts`）与面板（`src/panel.test.tsx`）；`orca plugin check .` 用 `test/fixtures/basic` 作为本地工作区渲染 loaded 场景。
+
+首次加载时 Orca 会要求批准（插件以 trusted-worker 方式用你的用户权限运行），第一次 `plugin.request` 可能返回 `approval_required`；请在 Orca 中手动批准，批准前无法使用面板。
+
+## 限制
+
+- 仅支持本地工作区；SSH / runtime 工作区会显示“仅支持本地工作区”。
+- 没有自动文件监听：修改 `package.json` 后需要手动点刷新；切换工作区/分支或修改本插件设置时也会重新扫描。
+- 没有 `install` 伪任务，只列出并运行 `package.json` 里真实存在的 scripts。
+- 没有“跳转到 package.json”的动作。
+- 没有停止脚本的动作，需要在终端里自行停止。
+- 运行命令使用 POSIX shell 引号规则，仅支持 macOS / Linux。
+
+## 参考
+
+- https://github.com/stablyai/orca/blob/main/docs/reference/plugin-authoring.md

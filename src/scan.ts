@@ -370,7 +370,8 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
   return {
     packages,
     truncated: truncatedReason !== undefined,
-    truncatedReason,
+    // 未截断时省略该键：plugin.request 的结果按 JSON 校验，显式的 undefined 不合法。
+    ...(truncatedReason !== undefined ? { truncatedReason } : {}),
     elapsedMs: now() - startedAt,
     warnings
   }
