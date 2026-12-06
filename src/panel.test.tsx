@@ -168,7 +168,7 @@ test('截断结果显示（已截断）', async () => {
   await view.unmount()
 })
 
-test('没有 npm scripts 时只显示空状态，不显示搜索框', async () => {
+test('没有 npm scripts 时不渲染任何插件内容', async () => {
   const host = mockHost({
     requests: { 'packageScripts.scan': () => okScan({ packages: [] }) }
   })
@@ -176,8 +176,9 @@ test('没有 npm scripts 时只显示空状态，不显示搜索框', async () =
   await view.emit('workspace.changed', {
     context: { ...context, workspaceId: 'w-empty' }
   })
-  assert.equal(view.find({ type: 'EmptyState' }) !== null, true)
+  assert.equal(view.find({ type: 'EmptyState' }), null)
   assert.equal(view.find({ label: '搜索脚本' }), null)
+  assert.equal(view.find({ text: /没有 npm scripts/ }), null)
   await view.unmount()
 })
 
@@ -222,6 +223,40 @@ test('同一工作区重新打开时命中缓存，不重复扫描', async () =>
   const second = await mount(panel, { host, persisted })
   await second.emit('workspace.changed', { context: cachedContext })
   assert.equal(scans, 1)
+  assert.equal(second.find({ text: 'build' }) !== null, true)
+  await second.unmount()
+})
+
+test('截断的空结果仍显示已截断，而不是空内容', async () => {
+  const host = mockHost({
+    requests: {
+      'packageScripts.scan': () => okScan({ packages: [], truncated: true })
+    }
+  })
+  const view = await mount(panel, { host })
+  await view.emit('workspace.changed', { context })
+  assert.equal(view.find({ text: /已截断/ }) !== null, true)
+  await view.unmount()
+})
+
+test('缓存里的空扫描不会阻止重新扫描', async () => {
+  let scans = 0
+  const request = (): ScanResult => {
+    scans += 1
+    return scans === 1 ? okScan({ packages: [] }) : okScan()
+  }
+  const host = mockHost({ requests: { 'packageScripts.scan': request } })
+  const cachedContext = { ...context, workspaceId: 'w-empty-cache' }
+  const first = await mount(panel, { host })
+  await first.emit('workspace.changed', { context: cachedContext })
+  assert.equal(scans, 1)
+  await first.settled()
+  const persisted = { plugin: first.persisted.plugin }
+  await first.unmount()
+
+  const second = await mount(panel, { host, persisted })
+  await second.emit('workspace.changed', { context: cachedContext })
+  assert.equal(scans, 2)
   assert.equal(second.find({ text: 'build' }) !== null, true)
   await second.unmount()
 })

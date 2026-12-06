@@ -101,8 +101,14 @@ function resetScanState(): void {
 }
 
 function isEmptyScan(result: ScanResult | null): boolean {
-  // 有警告时保留正常视图，否则读取失败的 package.json 会被空状态吞掉。
-  return result !== null && result.ok && result.packages.length === 0 && result.warnings.length === 0
+  // 有警告或截断时保留正常视图，否则读取失败/超时的结果会被空内容吞掉。
+  return (
+    result !== null &&
+    result.ok &&
+    !result.truncated &&
+    result.packages.length === 0 &&
+    result.warnings.length === 0
+  )
 }
 
 function visibleScriptCount(pkg: PackageInfo, limit: number, maxRows: number): number {
@@ -143,7 +149,7 @@ async function doScan(force = false): Promise<void> {
     // 再异步确认设置是否变过，变了才强制重扫。
     const cached = read(scanCache)
     const prefix = `${key}\0`
-    if (cached?.key.startsWith(prefix)) {
+    if (cached?.key.startsWith(prefix) && !isEmptyScan(cached.result)) {
       applyScan(cached.result)
       set(loading, false)
       const signature = await settingsSignature()
@@ -162,7 +168,7 @@ async function doScan(force = false): Promise<void> {
     cacheKey = `${key}\0${await settingsSignature()}`
     if (read(generation) !== run) return
     const cached = read(scanCache)
-    if (cached?.key === cacheKey) {
+    if (cached?.key === cacheKey && !isEmptyScan(cached.result)) {
       applyScan(cached.result)
       set(loading, false)
       return
@@ -178,7 +184,7 @@ async function doScan(force = false): Promise<void> {
     ])
     if (read(generation) !== run) return
     applyScan(result)
-    if (result.ok) {
+    if (result.ok && !isEmptyScan(result)) {
       set(scanCache, { key: cacheKey ?? `${key}\0${resolvedSignature}`, result })
     } else {
       set(scanCache, null)
@@ -245,7 +251,7 @@ export function setup(ctx: PanelContext): void {
   panelSignal = ctx.signal
   // 先把上次的扫描结果同步上屏，避免等待 workspace.changed 首帧时闪“正在扫描”。
   const cached = read(scanCache)
-  if (cached) {
+  if (cached && !isEmptyScan(cached.result)) {
     const [workspaceId, branch] = cached.key.split('\0')
     if (workspaceId && branch !== undefined) {
       set(workspace, {
@@ -366,19 +372,7 @@ function Content() {
       </Callout>
     )
   }
-  if (isEmptyScan(result)) {
-    return (
-      <Box direction="column" gap="sm" align="start" width="100%" minWidth={0}>
-        <EmptyState
-          title="没有 npm scripts"
-          description="当前工作区没有可运行的 package.json 脚本。"
-        />
-        <Button variant="ghost" onPress={retry}>
-          重新扫描
-        </Button>
-      </Box>
-    )
-  }
+  if (isEmptyScan(result)) return null
   return <Packages result={result} />
 }
 
