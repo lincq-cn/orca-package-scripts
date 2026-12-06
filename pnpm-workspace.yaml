@@ -1,0 +1,4 @@
+# Orca's base tsconfig sets "preserveSymlinks": true, which stops TypeScript from
+# resolving @types/node's transitive dependency (undici-types) through pnpm's
+# symlinked isolated node_modules layout. A hoisted layout keeps typecheck working.
+nodeLinker: hoisted

@@ -1,0 +1,17 @@
+{
+  "name": "orca-package-scripts",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Orca plugin: package.json scripts as runnable buttons.",
+  "scripts": {
+    "typecheck": "orca plugin types . && node node_modules/typescript/bin/tsc --noEmit -p .",
+    "test": "orca plugin test .",
+    "check": "orca plugin check .",
+    "validate": "orca plugin validate ."
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "6.0.3"
+  }
+}

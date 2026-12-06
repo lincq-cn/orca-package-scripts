@@ -1,0 +1,54 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "package-scripts",
+  "name": "Package Scripts",
+  "version": "0.1.0",
+  "description": "扫描工作区 package.json，把 scripts 变成可一键运行的按钮。",
+  "engines": { "orca": ">=1.4.246" },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "terminal:send" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "scripts",
+        "title": "Package Scripts",
+        "icon": "package",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "packageManager",
+        "title": "包管理器",
+        "description": "auto 时先读 packageManager 字段，再按 lockfile 探测。",
+        "type": "string",
+        "enum": ["auto", "npm", "pnpm", "yarn", "bun"],
+        "enumLabels": ["自动", "npm", "pnpm", "yarn", "bun"],
+        "default": "auto"
+      },
+      {
+        "key": "exclude",
+        "title": "额外排除",
+        "description": "每行一个 glob，匹配 package.json 所在目录相对工作区根的路径。node_modules、.vscode-test、.git 始终排除。",
+        "type": "string",
+        "multiline": true,
+        "default": ""
+      },
+      {
+        "key": "excludeScripts",
+        "title": "排除脚本",
+        "description": "每行一个正则，匹配脚本的命令值（不是脚本名），命中的脚本不显示。",
+        "type": "string",
+        "multiline": true,
+        "default": ""
+      }
+    ]
+  }
+}
