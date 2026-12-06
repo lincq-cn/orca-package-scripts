@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, assert, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, mockHost, mountWorker, test } from 'orca/testing'
 import {
   buildRunCommand,
   buildRunTitle,
@@ -12,6 +12,7 @@ import {
   shellQuote,
   validatePackageDir
 } from './scan'
+import * as main from './worker'
 
 const tempDirs: string[] = []
 
@@ -33,6 +34,29 @@ async function writeJson(filePath: string, value: unknown): Promise<void> {
 
 afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
+})
+
+let workerRoot: string
+
+// worker scan / run 测试共用同一份临时 fixture，避免依赖 Task 6 的静态目录。
+beforeEach(async () => {
+  workerRoot = await makeTempDir()
+  await writeJson(path.join(workerRoot, 'package.json'), {
+    name: 'root',
+    scripts: { build: 'tsc -p .' }
+  })
+  await writeJson(path.join(workerRoot, 'packages', 'app', 'package.json'), {
+    name: 'app',
+    scripts: { dev: 'vite' }
+  })
+  await writeJson(path.join(workerRoot, 'packages', 'legacy', 'package.json'), {
+    name: 'legacy',
+    scripts: { legacy: 'node legacy.js' }
+  })
+  await writeJson(path.join(workerRoot, 'packages', 'other', 'package.json'), {
+    name: 'other',
+    scripts: { other: 'node other.js' }
+  })
 })
 
 test('globToRegExp 支持 *、**，且 /** 能匹配目录本身', () => {
@@ -288,4 +312,76 @@ test('scanPackages 响应 abort signal', async () => {
     scripts: { build: 'tsc -p .' }
   })
   await assert.rejects(() => scanPackages({ root, signal: AbortSignal.abort() }), /扫描已取消/)
+})
+
+test('worker scan 找不到工作区时返回 workspace_not_found', async () => {
+  const host = mockHost({ results: { 'workspace.list': { workspaces: [], truncated: false } } })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', { workspaceId: 'missing' })
+  assert.deepEqual(result, {
+    ok: false,
+    code: 'workspace_not_found',
+    message: '找不到工作区：missing'
+  })
+  await worker.deactivate()
+})
+
+test('worker scan 拒绝远程工作区', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'w1',
+            kind: 'folder',
+            name: 'remote',
+            path: '/remote',
+            branch: 'main',
+            hostId: 'ssh:dev'
+          }
+        ],
+        truncated: false
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
+  if (result.ok) assert.fail('远程工作区不应被扫描')
+  assert.equal(result.code, 'unsupported_host')
+  assert.equal(result.message, '仅支持本地工作区')
+  await worker.deactivate()
+})
+
+test('worker scan 返回包并按设置过滤', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'w1',
+            kind: 'folder',
+            name: 'fixture',
+            path: workerRoot,
+            branch: 'main',
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      }
+    },
+    settings: { exclude: 'packages/legacy/**', packageManager: 'pnpm' }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
+  if (!result.ok) assert.fail('本地工作区应扫描成功')
+  assert.equal(result.workspace.id, 'w1')
+  assert.deepEqual(
+    result.packages.map((pkg) => pkg.relativeDir),
+    ['', 'packages/app', 'packages/other']
+  )
+  assert.deepEqual(
+    result.packages.map((pkg) => pkg.packageManager),
+    ['pnpm', 'pnpm', 'pnpm']
+  )
+  await worker.deactivate()
 })
