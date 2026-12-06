@@ -9,7 +9,7 @@ Orca 插件：递归扫描工作区里的 `package.json`，按包分组列出 `s
 从本地目录安装正式版本（不是 `dev load` 的开发插件）：
 
 ```sh
-git add -A && git commit -m "release: v1.1.6"
+git add -A && git commit -m "release: v1.1.7"
 orca plugin install .
 ```
 
