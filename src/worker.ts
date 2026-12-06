@@ -197,13 +197,12 @@ function orcaCliPath(): string {
 function openWithCli(filePath: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(orcaCliPath(), ['plugin', 'open', pluginKey(), '--editor', filePath], {
-      detached: true,
       stdio: 'ignore'
     })
     child.once('error', reject)
-    child.once('spawn', () => {
-      child.unref()
-      resolve()
+    child.once('close', (code) => {
+      if (code === 0) resolve()
+      else reject(new Error(`打开编辑器失败（退出码 ${code ?? 'unknown'}）`))
     })
   })
 }
