@@ -15,6 +15,8 @@ orca plugin install .
 
 `orca plugin install` 按已提交的 `HEAD` 安装，未提交改动不会进入安装包；本地目录安装的 publisher 是 `local`，安装身份为 `local.package-scripts`。首次安装会要求批准 trusted-worker 权限，按提示执行带 `--approve <fingerprint>` 的命令即可。开发时仍可用 `orca plugin dev watch .`。
 
+安装前先把 `node_modules/` 和 `.orca/` 移出插件目录（或从干净 clone 安装）：本地目录安装会扫描整个文件夹，`node_modules/.bin/tsc` 这类符号链接会被 Orca 拒绝（`symlink not allowed in plugin content`）。
+
 发布到 catalog 时用 `orca plugin release-entry . --json` 生成 release 条目；`repository` 指向 `https://github.com/lincq-cn/orca-package-scripts`，从该 Git 仓库安装时 publisher 会按仓库 owner 派生为 `lincq-cn`。
 
 ## 功能
