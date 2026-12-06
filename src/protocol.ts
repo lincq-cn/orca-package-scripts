@@ -1,11 +1,50 @@
 export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun'
 
+export type PackageScript = { name: string; command: string }
+
 export type PackageInfo = {
   dir: string
   relativeDir: string
   name: string
   packageManager: PackageManager
-  scripts: { name: string; command: string }[]
+  scripts: PackageScript[]
+}
+
+/** 扫描结果会随这些设置变化；面板缓存键与 worker 读取共用同一份列表。 */
+export const SCAN_SETTING_KEYS = ['packageManager', 'exclude', 'excludeScripts'] as const
+
+export type ScanSettings = {
+  packageManager: PackageManager | 'auto'
+  exclude: string[]
+  excludeScripts: string[]
+}
+
+function splitLines(value: unknown): string[] {
+  if (typeof value !== 'string') return []
+  return value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+}
+
+function isPackageManagerSetting(value: unknown): value is PackageManager | 'auto' {
+  return (
+    typeof value === 'string' &&
+    (['auto', 'npm', 'pnpm', 'yarn', 'bun'] as readonly string[]).includes(value)
+  )
+}
+
+/** worker 执行扫描与面板缓存键共用同一套设置归一化，避免 '' 与 undefined 造成假差异。 */
+export function normalizeScanSettings(input: {
+  packageManager: unknown
+  exclude: unknown
+  excludeScripts: unknown
+}): ScanSettings {
+  return {
+    packageManager: isPackageManagerSetting(input.packageManager) ? input.packageManager : 'auto',
+    exclude: splitLines(input.exclude),
+    excludeScripts: splitLines(input.excludeScripts)
+  }
 }
 
 export type ScanWarning = { path: string; message: string }

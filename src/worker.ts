@@ -1,31 +1,23 @@
 // The plugin's own worker. Orca starts it on the panel's first plugin.request and transpiles
 // this file when it loads: no build step.
-import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
   buildRunCommand,
   buildRunTitle,
   isPlainObject,
+  readPackageJsonFile,
   resolvePackageManager,
   scanPackages,
   validatePackageDir
 } from './scan'
-import type { PackageManager, RunResult, ScanResult } from './protocol'
-
-type PluginSettings = {
-  packageManager: PackageManager | 'auto'
-  exclude: string[]
-  excludeScripts: string[]
-}
-
-const PACKAGE_MANAGER_SETTINGS: readonly (PackageManager | 'auto')[] = [
-  'auto',
-  'npm',
-  'pnpm',
-  'yarn',
-  'bun'
-]
+import {
+  normalizeScanSettings,
+  SCAN_SETTING_KEYS,
+  type RunResult,
+  type ScanResult,
+  type ScanSettings
+} from './protocol'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -37,47 +29,15 @@ async function findWorkspace(orca: OrcaWorkerApi, workspaceId: string) {
 }
 
 /** `hostId` 为 null 或 `local` 才是本机工作区；`ssh:*` / `runtime:*` 都算远程。 */
-function isLocalHost(hostId: string | null): boolean {
+function isLocalHost(hostId: string | null | undefined): boolean {
   return hostId === null || hostId === 'local'
 }
 
-function isPackageManagerSetting(value: unknown): value is PackageManager | 'auto' {
-  return (
-    typeof value === 'string' &&
-    (PACKAGE_MANAGER_SETTINGS as readonly string[]).includes(value)
+async function readSettings(orca: OrcaWorkerApi): Promise<ScanSettings> {
+  const [packageManager, exclude, excludeScripts] = await Promise.all(
+    SCAN_SETTING_KEYS.map((key) => orca.settings.get(key))
   )
-}
-
-/** 多行设置按行拆分：去首尾空白、丢弃空行。 */
-function splitLines(value: unknown): string[] {
-  if (typeof value !== 'string') return []
-  return value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line !== '')
-}
-
-async function readSettings(orca: OrcaWorkerApi): Promise<PluginSettings> {
-  const [packageManager, exclude, excludeScripts] = await Promise.all([
-    orca.settings.get('packageManager'),
-    orca.settings.get('exclude'),
-    orca.settings.get('excludeScripts')
-  ])
-  return {
-    packageManager: isPackageManagerSetting(packageManager) ? packageManager : 'auto',
-    exclude: splitLines(exclude),
-    excludeScripts: splitLines(excludeScripts)
-  }
-}
-
-/** 读并解析 package.json；读不到、不是 JSON 或不是对象时返回 null。 */
-async function readPackageJson(file: string): Promise<Record<string, unknown> | null> {
-  try {
-    const parsed: unknown = JSON.parse(await readFile(file, 'utf8'))
-    return isPlainObject(parsed) ? parsed : null
-  } catch {
-    return null
-  }
+  return normalizeScanSettings({ packageManager, exclude, excludeScripts })
 }
 
 /**
@@ -157,7 +117,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         }
         const dir = validated.dir
 
-        const target = await readPackageJson(path.join(dir, 'package.json'))
+        const target = await readPackageJsonFile(path.join(dir, 'package.json'), [])
         if (!target) {
           return {
             ok: false,
@@ -179,7 +139,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         const rootPackageManagerField =
           dir === root
             ? target.packageManager
-            : (await readPackageJson(path.join(root, 'package.json')))?.packageManager
+            : (await readPackageJsonFile(path.join(root, 'package.json'), []))?.packageManager
         const settings = await readSettings(orca)
         const packageManager = await resolvePackageManager(
           dir,

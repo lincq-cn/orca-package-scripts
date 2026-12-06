@@ -85,6 +85,13 @@ test('shellQuote 按 POSIX 单引号规则转义', () => {
   assert.equal(buildRunCommand('/tmp/app', 'npm', 'dev').startsWith("cd '/tmp/app' && "), true)
 })
 
+test('以 - 开头的脚本名用 -- 分隔，避免被 npm/yarn 当成选项', () => {
+  assert.equal(
+    buildRunCommand('/tmp/app', 'npm', '-dash'),
+    "cd '/tmp/app' && npm run -- '-dash'"
+  )
+})
+
 test('validatePackageDir 拒绝越界与 node_modules', () => {
   assert.deepEqual(validatePackageDir('/repo', '/repo/packages/app'), {
     ok: true,

@@ -1,7 +1,7 @@
 import type { Dirent } from 'node:fs'
-import { access, lstat, readdir, readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { PackageInfo, PackageManager, ScanWarning } from './protocol'
+import type { PackageInfo, PackageManager, PackageScript, ScanWarning } from './protocol'
 
 const PACKAGE_MANAGERS: readonly PackageManager[] = ['npm', 'pnpm', 'yarn', 'bun']
 
@@ -88,20 +88,35 @@ export function parsePackageManagerField(value: unknown): PackageManager | undef
     : undefined
 }
 
-async function fileExists(filePath: string): Promise<boolean> {
+type DirectoryNamesCache = Map<string, ReadonlySet<string>>
+
+/**
+ * 目录里的文件名集合：扫描时直接复用 readdir 结果，run 时按目录缓存。
+ * 一次 readdir 比逐个 lockfile 做 access 少很多系统调用。
+ */
+async function directoryNames(
+  dir: string,
+  cache: DirectoryNamesCache
+): Promise<ReadonlySet<string>> {
+  const cached = cache.get(dir)
+  if (cached) return cached
+  let names: ReadonlySet<string>
   try {
-    await access(filePath)
-    return true
+    names = new Set(await readdir(dir))
   } catch {
-    return false
+    names = new Set<string>()
   }
+  cache.set(dir, names)
+  return names
 }
 
-async function hasLockfile(dir: string, names: readonly string[]): Promise<boolean> {
-  for (const name of names) {
-    if (await fileExists(path.join(dir, name))) return true
-  }
-  return false
+async function hasLockfile(
+  dir: string,
+  names: readonly string[],
+  cache: DirectoryNamesCache
+): Promise<boolean> {
+  const entries = await directoryNames(dir, cache)
+  return names.some((name) => entries.has(name))
 }
 
 /**
@@ -113,7 +128,8 @@ export async function resolvePackageManager(
   root: string,
   setting: PackageManager | 'auto',
   packageManagerField?: unknown,
-  rootPackageManagerField?: unknown
+  rootPackageManagerField?: unknown,
+  directoryCache: DirectoryNamesCache = new Map()
 ): Promise<PackageManager> {
   if (setting !== 'auto') return setting
 
@@ -130,7 +146,7 @@ export async function resolvePackageManager(
   for (const manager of PACKAGE_MANAGERS) {
     let dir = startDir
     while (true) {
-      if (await hasLockfile(dir, LOCKFILES[manager])) return manager
+      if (await hasLockfile(dir, LOCKFILES[manager], directoryCache)) return manager
       if (dir === rootDir) break
       const parent = path.dirname(dir)
       if (parent === dir) break
@@ -147,13 +163,16 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`
 }
 
-/** 面板/worker 发给终端的完整命令。 */
+/** 面板/worker 发给终端的完整命令。以 `-` 开头的脚本名需要 `--` 才能被 npm/yarn 当作名字。 */
 export function buildRunCommand(
   packageDir: string,
   packageManager: PackageManager,
   script: string
 ): string {
-  return `cd ${shellQuote(packageDir)} && ${packageManager} run ${shellQuote(script)}`
+  const scriptArg = script.startsWith('-')
+    ? `-- ${shellQuote(script)}`
+    : shellQuote(script)
+  return `cd ${shellQuote(packageDir)} && ${packageManager} run ${scriptArg}`
 }
 
 /** 终端标题：根包只用脚本名，子包追加相对目录。 */
@@ -199,31 +218,14 @@ function toPosixRelative(root: string, dir: string): string {
   return path.relative(root, dir).split(path.sep).join('/')
 }
 
-/** 读根 package.json 的 packageManager 字段；读不到或解析失败时返回 undefined。 */
-async function readRootPackageManagerField(root: string): Promise<unknown> {
-  try {
-    const raw = await readFile(path.join(root, 'package.json'), 'utf8')
-    const parsed: unknown = JSON.parse(raw)
-    return isPlainObject(parsed) ? parsed.packageManager : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /**
- * 读目录里的 package.json。目录里没有 package.json 是常态，静默返回；
- * 条目存在却读不到（如悬空符号链接）或 JSON 无效时记 warning 并继续。
+ * 读并解析 package.json；读不到、解析失败或不是对象时返回 undefined，
+ * 并把错误记进 warnings。调用方先确认条目存在，因此缺失本身不进入这里。
  */
-async function readPackageJson(
-  dir: string,
+export async function readPackageJsonFile(
+  filePath: string,
   warnings: ScanWarning[]
 ): Promise<Record<string, unknown> | undefined> {
-  const filePath = path.join(dir, 'package.json')
-  try {
-    await lstat(filePath)
-  } catch {
-    return undefined
-  }
   let raw: string
   try {
     raw = await readFile(filePath, 'utf8')
@@ -288,7 +290,8 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
     }
   }
 
-  const rootPackageManagerField = await readRootPackageManagerField(root)
+  let rootPackageManagerField: unknown
+  const directoryCache: DirectoryNamesCache = new Map()
 
   const packages: PackageInfo[] = []
   let totalScripts = 0
@@ -308,10 +311,32 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
       return
     }
 
+    // 每个目录只 readdir 一次：既拿子目录，也拿 lockfile 名，避免逐文件 access。
+    let entries: Dirent[]
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      warnings.push({ path: dir, message: `读取目录失败：${errorMessage(error)}` })
+      return
+    }
+    // 只有 auto 模式才会向上查 lockfile；显式包管理器时不必保留整棵目录的名字集合。
+    const names =
+      packageManagerSetting === 'auto'
+        ? new Set(entries.map((entry) => entry.name))
+        : undefined
+    if (names) directoryCache.set(dir, names)
+
     const relativeDir = toPosixRelative(root, dir)
     const excluded = excludeMatchers.some((pattern) => pattern.test(relativeDir))
     if (!excluded) {
-      const pkg = await readPackageJson(dir, warnings)
+      const hasPackageJson = names
+        ? names.has('package.json')
+        : entries.some((entry) => entry.name === 'package.json')
+      const pkg = hasPackageJson
+        ? await readPackageJsonFile(path.join(dir, 'package.json'), warnings)
+        : undefined
+      if (pkg && dir === root) rootPackageManagerField = pkg.packageManager
+
       if (pkg) {
         const scripts = collectScripts(pkg.scripts, scriptExcluders)
         if (scripts.length > 0) {
@@ -333,7 +358,8 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
                 root,
                 packageManagerSetting,
                 pkg.packageManager,
-                rootPackageManagerField
+                rootPackageManagerField,
+                directoryCache
               ),
               scripts: kept
             })
@@ -348,16 +374,11 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
       }
     }
 
-    let entries: Dirent[]
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch {
-      return
+    const subdirs: string[] = []
+    for (const entry of entries) {
+      if (entry.isDirectory() && !isSkippedDirName(entry.name)) subdirs.push(entry.name)
     }
-    const subdirs = entries
-      .filter((entry) => entry.isDirectory() && !isSkippedDirName(entry.name))
-      .map((entry) => entry.name)
-      .sort()
+    subdirs.sort()
     for (const name of subdirs) {
       await visit(path.join(dir, name))
       if (stopped) return
