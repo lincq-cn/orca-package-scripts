@@ -359,23 +359,31 @@ export function mount(): void {
     content.replaceChildren(renderPackages(current))
   }
 
-  const setIdleMeta = (loaded: LoadedScan): void => {
+  const setIdleMeta = (loaded: LoadedScan, note = ''): void => {
     const total = countScripts(loaded.packages)
-    setMeta(`${loaded.workspace.name} · ${total} 个脚本 · ${loaded.elapsedMs} ms`)
+    setMeta(
+      `${loaded.workspace.name} · ${total} 个脚本 · ${loaded.elapsedMs} ms${note ? ` · ${note}` : ''}`
+    )
   }
 
-  const locateOpenedPackage = async (scan: LoadedScan): Promise<string | undefined> => {
-    if (!documentPromise) return undefined
+  const locateOpenedPackage = async (
+    scan: LoadedScan
+  ): Promise<{ dir?: string; matches: number }> => {
+    if (!documentPromise) return { matches: 0 }
     const document = await documentPromise
-    if (!document || document.content.kind !== 'text' || !document.content.text) return undefined
+    if (!document || document.content.kind !== 'text' || !document.content.text) {
+      return { matches: 0 }
+    }
     try {
       const located = await orca.plugin.request('packageScripts.locate', {
         workspaceId: scan.workspace.id,
         text: document.content.text
       })
-      return located.ok ? located.packageDir : undefined
+      return located.ok
+        ? { dir: located.packageDir, matches: located.matches ?? 1 }
+        : { matches: 0 }
     } catch {
-      return undefined
+      return { matches: 0 }
     }
   }
 
@@ -398,16 +406,20 @@ export function mount(): void {
         return
       }
       const shouldLocate = !openedLocated && !next.truncated && next.packages.length > 0
-      const openedDir = shouldLocate ? await locateOpenedPackage(next) : undefined
+      const located = shouldLocate ? await locateOpenedPackage(next) : undefined
       if (requestGeneration !== generation) return
       result = next
       boundWorkspaceId = next.workspace.id
       currentBranch = next.workspace.branch ?? ''
       if (shouldLocate) {
         openedLocated = true
-        expanded.add(openedDir ?? next.packages[0].dir)
+        expanded.add(located?.dir ?? next.packages[0].dir)
       }
-      setIdleMeta(next)
+      const note =
+        located && located.matches > 1
+          ? `${located.matches} 个 package.json 内容相同，已展开第一个`
+          : ''
+      setIdleMeta(next, note)
     } catch (requestError) {
       if (requestGeneration !== generation) return
       result = null

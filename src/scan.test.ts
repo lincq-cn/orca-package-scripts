@@ -419,6 +419,31 @@ test('worker scan 无 workspaceId 时使用聚焦 context 的分支', async () =
   await worker.deactivate()
 })
 
+test('worker scan 无脚本时隐藏状态栏', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [localWorkspace()], truncated: false },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: 'main',
+        displayName: 'fixture',
+        terminals: []
+      }
+    },
+    settings: { excludeScripts: '.*' }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
+  if (!result.ok) assert.fail('扫描应成功')
+  assert.equal(result.packages.length, 0)
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+    id: 'scripts',
+    visible: false
+  })
+  await worker.deactivate()
+})
+
 test('worker scan 强制刷新后更新状态栏计数', async () => {
   const host = mockHost({
     results: {
@@ -497,6 +522,28 @@ test('worker locate 按打开的 package.json 文本定位包', async () => {
   })
   if (!result.ok) assert.fail('应定位到打开的 package.json')
   assert.equal(result.packageDir, path.join(workerRoot, 'packages', 'app'))
+  await worker.deactivate()
+})
+
+test('worker locate 报告内容相同的多个 package.json', async () => {
+  await writeJson(path.join(workerRoot, 'packages', 'copy', 'package.json'), {
+    name: 'app',
+    scripts: { dev: 'vite' }
+  })
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [localWorkspace()], truncated: false }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  await worker.request('packageScripts.scan', { workspaceId: 'w1', force: true })
+  const text = await readFile(path.join(workerRoot, 'packages', 'app', 'package.json'), 'utf8')
+  const result = await worker.request('packageScripts.locate', {
+    workspaceId: 'w1',
+    text
+  })
+  if (!result.ok) assert.fail('应定位到打开的 package.json')
+  assert.equal(result.matches, 2)
   await worker.deactivate()
 })
 

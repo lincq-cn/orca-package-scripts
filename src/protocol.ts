@@ -72,7 +72,7 @@ export type ScanResult =
     }
 
 export type LocateResult =
-  | { ok: true; packageDir: string }
+  | { ok: true; packageDir: string; matches?: number }
   | { ok: false; message: string }
 
 export type RunResult =

@@ -128,16 +128,23 @@ function samePackageJson(left: string, right: string): boolean {
   }
 }
 
-async function locatePackage(scan: ScanOk, text: string): Promise<string | undefined> {
+async function locatePackage(
+  scan: ScanOk,
+  text: string
+): Promise<{ dir: string; matches: number } | undefined> {
+  let dir: string | undefined
+  let matches = 0
   for (const pkg of scan.packages) {
     try {
       const raw = await readFile(path.join(pkg.dir, 'package.json'), 'utf8')
-      if (samePackageJson(raw, text)) return pkg.dir
+      if (!samePackageJson(raw, text)) continue
+      matches += 1
+      dir ??= pkg.dir
     } catch {
       // A package that disappeared between scan and locate is simply not a match.
     }
   }
-  return undefined
+  return dir ? { dir, matches } : undefined
 }
 
 async function hideStatusBar(orca: OrcaWorkerApi, token = statusSequence): Promise<void> {
@@ -348,9 +355,13 @@ export default function activate(orca: OrcaWorkerApi): void {
           return { ok: false as const, message: '仅支持本地工作区' }
         }
         const scan = await scanWorkspace(orca, workspace, false)
-        const packageDir = await locatePackage(scan, text)
-        return packageDir
-          ? { ok: true as const, packageDir }
+        const located = await locatePackage(scan, text)
+        return located
+          ? {
+              ok: true as const,
+              packageDir: located.dir,
+              ...(located.matches > 1 ? { matches: located.matches } : {})
+            }
           : { ok: false as const, message: '找不到对应的 package.json' }
       } catch (error) {
         return { ok: false as const, message: errorMessage(error) }
