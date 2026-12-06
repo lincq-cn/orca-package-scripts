@@ -1,6 +1,7 @@
-import { access } from 'node:fs/promises'
+import type { Dirent } from 'node:fs'
+import { access, lstat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
-import type { PackageManager } from './protocol'
+import type { PackageInfo, PackageManager, ScanWarning } from './protocol'
 
 const PACKAGE_MANAGERS: readonly PackageManager[] = ['npm', 'pnpm', 'yarn', 'bun']
 
@@ -13,6 +14,30 @@ const LOCKFILES: Record<PackageManager, readonly string[]> = {
 }
 
 const EXCLUDED_SEGMENTS = new Set(['node_modules', '.vscode-test', '.git'])
+
+const DEFAULT_MAX_PACKAGES = 300
+const DEFAULT_MAX_SCRIPTS = 2000
+const DEFAULT_TIME_BUDGET_MS = 10_000
+
+export type ScanOptions = {
+  root: string
+  exclude?: string[]
+  excludeScripts?: string[]
+  packageManager?: PackageManager | 'auto'
+  maxPackages?: number
+  maxScripts?: number
+  timeBudgetMs?: number
+  now?: () => number
+  signal?: AbortSignal
+}
+
+export type ScanPackagesResult = {
+  packages: PackageInfo[]
+  truncated: boolean
+  truncatedReason?: 'packages' | 'scripts' | 'time'
+  elapsedMs: number
+  warnings: ScanWarning[]
+}
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -160,4 +185,193 @@ export function validatePackageDir(
     }
   }
   return { ok: true, dir }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function isSkippedDirName(name: string): boolean {
+  return EXCLUDED_SEGMENTS.has(name) || name.startsWith('.')
+}
+
+function toPosixRelative(root: string, dir: string): string {
+  return path.relative(root, dir).split(path.sep).join('/')
+}
+
+/** 读根 package.json 的 packageManager 字段；读不到或解析失败时返回 undefined。 */
+async function readRootPackageManagerField(root: string): Promise<unknown> {
+  try {
+    const raw = await readFile(path.join(root, 'package.json'), 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    return isPlainObject(parsed) ? parsed.packageManager : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 读目录里的 package.json。目录里没有 package.json 是常态，静默返回；
+ * 条目存在却读不到（如悬空符号链接）或 JSON 无效时记 warning 并继续。
+ */
+async function readPackageJson(
+  dir: string,
+  warnings: ScanWarning[]
+): Promise<Record<string, unknown> | undefined> {
+  const filePath = path.join(dir, 'package.json')
+  try {
+    await lstat(filePath)
+  } catch {
+    return undefined
+  }
+  let raw: string
+  try {
+    raw = await readFile(filePath, 'utf8')
+  } catch (error) {
+    warnings.push({ path: filePath, message: `读取 package.json 失败：${errorMessage(error)}` })
+    return undefined
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    warnings.push({ path: filePath, message: `package.json 解析失败：${errorMessage(error)}` })
+    return undefined
+  }
+  return isPlainObject(parsed) ? parsed : undefined
+}
+
+/** 保留 package.json 里的声明顺序，过滤非字符串命令与命中 excludeScripts 的脚本。 */
+function collectScripts(
+  value: unknown,
+  excluders: readonly RegExp[]
+): { name: string; command: string }[] {
+  if (!isPlainObject(value)) return []
+  const scripts: { name: string; command: string }[] = []
+  for (const [name, command] of Object.entries(value)) {
+    if (typeof command !== 'string') continue
+    if (excluders.some((pattern) => pattern.test(command))) continue
+    scripts.push({ name, command })
+  }
+  return scripts
+}
+
+function comparePackages(a: PackageInfo, b: PackageInfo): number {
+  if (a.relativeDir === b.relativeDir) return 0
+  if (a.relativeDir === '') return -1
+  if (b.relativeDir === '') return 1
+  return a.relativeDir < b.relativeDir ? -1 : 1
+}
+
+/**
+ * 递归扫描工作区里的 package.json，返回带包管理器与过滤后脚本的包列表。
+ * 无效/不可读的 package.json 记 warning 后继续；达到上限或时间预算时返回
+ * 已收集的部分结果并置 truncated；abort 时抛出“扫描已取消”。
+ */
+export async function scanPackages(options: ScanOptions): Promise<ScanPackagesResult> {
+  const root = path.resolve(options.root)
+  const now = options.now ?? Date.now
+  const startedAt = now()
+  const maxPackages = options.maxPackages ?? DEFAULT_MAX_PACKAGES
+  const maxScripts = options.maxScripts ?? DEFAULT_MAX_SCRIPTS
+  const timeBudgetMs = options.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS
+  const packageManagerSetting = options.packageManager ?? 'auto'
+
+  const warnings: ScanWarning[] = []
+  const excludeMatchers = (options.exclude ?? []).map((pattern) => globToRegExp(pattern))
+  const scriptExcluders: RegExp[] = []
+  for (const source of options.excludeScripts ?? []) {
+    try {
+      scriptExcluders.push(new RegExp(source))
+    } catch {
+      warnings.push({ path: 'settings:excludeScripts', message: `无效正则：${source}` })
+    }
+  }
+
+  const rootPackageManagerField = await readRootPackageManagerField(root)
+
+  const packages: PackageInfo[] = []
+  let totalScripts = 0
+  let truncatedReason: ScanPackagesResult['truncatedReason']
+  let stopped = false
+
+  const visit = async (dir: string): Promise<void> => {
+    if (stopped) return
+    if (options.signal?.aborted) {
+      const error = new Error('扫描已取消')
+      error.name = 'AbortError'
+      throw error
+    }
+    if (now() - startedAt >= timeBudgetMs) {
+      truncatedReason = 'time'
+      stopped = true
+      return
+    }
+
+    const relativeDir = toPosixRelative(root, dir)
+    const excluded = excludeMatchers.some((pattern) => pattern.test(relativeDir))
+    if (!excluded) {
+      const pkg = await readPackageJson(dir, warnings)
+      if (pkg) {
+        const scripts = collectScripts(pkg.scripts, scriptExcluders)
+        if (scripts.length > 0) {
+          if (packages.length >= maxPackages) {
+            truncatedReason = 'packages'
+            stopped = true
+            return
+          }
+          const remaining = maxScripts - totalScripts
+          const overBudget = scripts.length > remaining
+          const kept = overBudget ? scripts.slice(0, Math.max(remaining, 0)) : scripts
+          if (kept.length > 0) {
+            packages.push({
+              dir,
+              relativeDir,
+              name: typeof pkg.name === 'string' && pkg.name !== '' ? pkg.name : path.basename(dir),
+              packageManager: await resolvePackageManager(
+                dir,
+                root,
+                packageManagerSetting,
+                pkg.packageManager,
+                rootPackageManagerField
+              ),
+              scripts: kept
+            })
+            totalScripts += kept.length
+          }
+          if (overBudget) {
+            truncatedReason = 'scripts'
+            stopped = true
+            return
+          }
+        }
+      }
+    }
+
+    let entries: Dirent[]
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    const subdirs = entries
+      .filter((entry) => entry.isDirectory() && !isSkippedDirName(entry.name))
+      .map((entry) => entry.name)
+      .sort()
+    for (const name of subdirs) {
+      await visit(path.join(dir, name))
+      if (stopped) return
+    }
+  }
+
+  await visit(root)
+
+  packages.sort(comparePackages)
+  return {
+    packages,
+    truncated: truncatedReason !== undefined,
+    truncatedReason,
+    elapsedMs: now() - startedAt,
+    warnings
+  }
 }

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, assert, test } from 'orca/testing'
@@ -8,6 +8,7 @@ import {
   globToRegExp,
   parsePackageManagerField,
   resolvePackageManager,
+  scanPackages,
   shellQuote,
   validatePackageDir
 } from './scan'
@@ -23,6 +24,11 @@ async function makeTempDir(): Promise<string> {
 async function touch(filePath: string): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true })
   await writeFile(filePath, '')
+}
+
+async function writeJson(filePath: string, value: unknown): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true })
+  await writeFile(filePath, JSON.stringify(value))
 }
 
 afterEach(async () => {
@@ -117,4 +123,169 @@ test('resolvePackageManager 向上查找 lockfile 但不到工作区根之外', 
   await mkdir(innerPkg, { recursive: true })
   await touch(path.join(outer, 'yarn.lock'))
   assert.equal(await resolvePackageManager(innerPkg, innerRoot, 'auto'), 'npm')
+})
+
+test('scanPackages 递归发现包，跳过 node_modules、隐藏目录和符号链接', async () => {
+  const root = await makeTempDir()
+  await writeJson(path.join(root, 'package.json'), {
+    name: 'root',
+    scripts: { build: 'tsc -p .', test: 'node --test' }
+  })
+  await writeJson(path.join(root, 'packages', 'app', 'package.json'), {
+    name: 'app',
+    scripts: { dev: 'vite' }
+  })
+  await writeJson(path.join(root, 'node_modules', 'dep', 'package.json'), {
+    name: 'dep',
+    scripts: { build: 'noop' }
+  })
+  await writeJson(path.join(root, '.hidden', 'package.json'), {
+    name: 'hidden',
+    scripts: { build: 'noop' }
+  })
+  await symlink(root, path.join(root, 'loop'), 'dir')
+  await mkdir(path.join(root, 'broken'), { recursive: true })
+  await writeFile(path.join(root, 'broken', 'package.json'), '{')
+
+  const result = await scanPackages({ root })
+
+  assert.deepEqual(
+    result.packages.map((p) => p.relativeDir),
+    ['', 'packages/app']
+  )
+  assert.deepEqual(
+    result.packages[0].scripts.map((s) => s.name),
+    ['build', 'test']
+  )
+  assert.equal(result.warnings.length, 1)
+  assert.match(result.warnings[0].path, /broken\/package\.json$/)
+  assert.equal(result.truncated, false)
+})
+
+test('scanPackages 应用 exclude glob 与 excludeScripts 正则', async () => {
+  const root = await makeTempDir()
+  await writeJson(path.join(root, 'package.json'), {
+    name: 'root',
+    scripts: { build: 'tsc -p .' }
+  })
+  await writeJson(path.join(root, 'packages', 'legacy', 'package.json'), {
+    name: 'legacy',
+    scripts: { dev: 'vite' }
+  })
+  await writeJson(path.join(root, 'packages', 'app', 'package.json'), {
+    name: 'app',
+    scripts: { dev: 'vite' }
+  })
+
+  const excludeOnly = await scanPackages({ root, exclude: ['packages/legacy/**'] })
+  assert.deepEqual(
+    excludeOnly.packages.map((p) => p.relativeDir),
+    ['', 'packages/app']
+  )
+
+  const excludeScriptsOnly = await scanPackages({ root, excludeScripts: ['^vite'] })
+  assert.deepEqual(
+    excludeScriptsOnly.packages.map((p) => p.relativeDir),
+    ['']
+  )
+
+  const both = await scanPackages({
+    root,
+    exclude: ['packages/legacy/**'],
+    excludeScripts: ['^vite']
+  })
+  assert.deepEqual(
+    both.packages.map((p) => p.relativeDir),
+    ['']
+  )
+  assert.deepEqual(
+    both.packages[0].scripts.map((s) => s.name),
+    ['build']
+  )
+})
+
+test('scanPackages 忽略非对象 scripts，不崩溃', async () => {
+  const root = await makeTempDir()
+  await writeJson(path.join(root, 'array-scripts', 'package.json'), {
+    name: 'array-scripts',
+    scripts: []
+  })
+  await writeJson(path.join(root, 'string-scripts', 'package.json'), {
+    name: 'string-scripts',
+    scripts: 'build'
+  })
+  await writeJson(path.join(root, 'null-scripts', 'package.json'), {
+    name: 'null-scripts',
+    scripts: null
+  })
+
+  const result = await scanPackages({ root })
+  assert.deepEqual(result.packages, [])
+  assert.deepEqual(result.warnings, [])
+})
+
+test('scanPackages 跳过不可读的 package.json 并记 warning', async () => {
+  const root = await makeTempDir()
+  await writeJson(path.join(root, 'package.json'), {
+    name: 'root',
+    scripts: { build: 'tsc -p .' }
+  })
+  await mkdir(path.join(root, 'dangling'), { recursive: true })
+  await symlink(
+    path.join(root, 'dangling', 'missing.json'),
+    path.join(root, 'dangling', 'package.json')
+  )
+
+  const result = await scanPackages({ root })
+  assert.deepEqual(
+    result.packages.map((p) => p.relativeDir),
+    ['']
+  )
+  assert.equal(result.warnings.length, 1)
+  assert.match(result.warnings[0].path, /dangling\/package\.json$/)
+})
+
+test('scanPackages 按上限截断并给出原因', async () => {
+  const root = await makeTempDir()
+  await writeJson(path.join(root, 'package.json'), {
+    name: 'root',
+    scripts: { build: 'tsc -p .', test: 'node --test' }
+  })
+  await writeJson(path.join(root, 'packages', 'app', 'package.json'), {
+    name: 'app',
+    scripts: { dev: 'vite' }
+  })
+
+  const byPackages = await scanPackages({ root, maxPackages: 1 })
+  assert.equal(byPackages.truncated, true)
+  assert.equal(byPackages.truncatedReason, 'packages')
+  assert.deepEqual(
+    byPackages.packages.map((p) => p.relativeDir),
+    ['']
+  )
+
+  const byScripts = await scanPackages({ root, maxScripts: 1 })
+  assert.equal(byScripts.truncated, true)
+  assert.equal(byScripts.truncatedReason, 'scripts')
+  const scriptCount = byScripts.packages.reduce((total, p) => total + p.scripts.length, 0)
+  assert.equal(scriptCount, 1)
+  assert.deepEqual(
+    byScripts.packages[0].scripts.map((s) => s.name),
+    ['build']
+  )
+
+  const byTime = await scanPackages({ root, timeBudgetMs: 0 })
+  assert.equal(byTime.truncated, true)
+  assert.equal(byTime.truncatedReason, 'time')
+  assert.deepEqual(byTime.packages, [])
+  assert.ok(byTime.elapsedMs >= 0)
+})
+
+test('scanPackages 响应 abort signal', async () => {
+  const root = await makeTempDir()
+  await writeJson(path.join(root, 'package.json'), {
+    name: 'root',
+    scripts: { build: 'tsc -p .' }
+  })
+  await assert.rejects(() => scanPackages({ root, signal: AbortSignal.abort() }), /扫描已取消/)
 })
