@@ -2,6 +2,21 @@
 
 Orca 右侧栏插件：递归扫描工作区里的 `package.json`，按包分组列出 `scripts`，点一下即可在终端里运行。面板入口是 `src/panel.tsx`，插件自己的 worker 是 `src/worker.ts`，`src/protocol.ts` 定义两端的请求与结果类型。Orca 加载时直接转译这两个文件，没有构建步骤：保存即重载（worker 重载会丢内存状态）。
 
+![Package Scripts 封面](assets/cover.png)
+
+## 安装
+
+从本地目录安装正式版本（不是 `dev load` 的开发插件）：
+
+```sh
+git add -A && git commit -m "release: v1.0.0"
+orca plugin install .
+```
+
+`orca plugin install` 按已提交的 `HEAD` 安装，未提交改动不会进入安装包；本地目录安装的 publisher 是 `local`，安装身份为 `local.package-scripts`。首次安装会要求批准 trusted-worker 权限，按提示执行带 `--approve <fingerprint>` 的命令即可。开发时仍可用 `orca plugin dev watch .`。
+
+发布到 catalog 时用 `orca plugin release-entry . --json` 生成 release 条目；`repository` 指向 `https://github.com/lincq-cn/orca-package-scripts`，从该 Git 仓库安装时 publisher 会按仓库 owner 派生为 `lincq-cn`。
+
 ## 功能
 
 - 递归扫描工作区里的 `package.json`，自动跳过 `node_modules`、`.vscode-test`、`.git` 和以 `.` 开头的目录。
@@ -26,6 +41,8 @@ cd '<包目录>' && <pm> run '<脚本>'
 - `packageManager`（默认 `auto`）：`auto` 时依次取包自己的 `packageManager` 字段、根 `package.json` 的 `packageManager` 字段，再从包目录向上到工作区根按 npm → pnpm → yarn → bun 的顺序探测 lockfile；都没有则回退 `npm`。也可以直接固定为 `npm` / `pnpm` / `yarn` / `bun`。
 - `exclude`：每行一个 glob，匹配 **`package.json` 所在目录相对工作区根的路径**（POSIX 分隔符，根包为空字符串）。只写 `packages/legacy` 时仅排除 `packages/legacy/package.json` 本身，它下面的子目录仍会被扫描；写 `packages/legacy/**` 才会连同后代一起排除。`**` 可跨 `/`，`*` 与 `?` 不跨 `/`。`node_modules`、`.vscode-test`、`.git` 始终排除。
 - `excludeScripts`：每行一个正则，匹配 **脚本的命令值，不是脚本名**，命中的脚本不显示。例如 `^vitest` 隐藏所有命令以 `vitest` 开头的脚本；`--watch` 隐藏命令里含该参数的任何脚本。无效正则会出现在面板的警告里。
+
+![Package Scripts 面板](assets/screenshot.png)
 
 ## 开发
 

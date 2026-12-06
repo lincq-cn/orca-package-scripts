@@ -3,8 +3,28 @@
   "execution": "trusted-worker",
   "id": "package-scripts",
   "name": "Package Scripts",
-  "version": "0.1.0",
-  "description": "扫描工作区 package.json，把 scripts 变成可一键运行的按钮。",
+  "version": "1.0.0",
+  "description": "扫描工作区里的 package.json，按包分组列出 scripts，点一下即可在终端中运行。",
+  "author": {
+    "name": "林垂铨",
+    "url": "https://www.lincq.cn"
+  },
+  "license": "MIT",
+  "homepage": "https://www.lincq.cn",
+  "repository": "https://github.com/lincq-cn/orca-package-scripts",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Package Scripts 插件封面：左侧为标题与功能说明，右侧为按包分组的面板示意。"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshot.png",
+      "alt": "Package Scripts 面板在 Orca 右侧栏中列出工作区里的 package.json 与可运行脚本。",
+      "caption": "按包分组，点击播放按钮即可运行脚本。",
+      "theme": "dark"
+    }
+  ],
   "engines": { "orca": ">=1.4.248" },
   "pluginApi": 1,
   "main": "src/worker.ts",
