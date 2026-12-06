@@ -2,7 +2,7 @@
   "name": "orca-package-scripts",
   "private": true,
   "type": "module",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "Orca plugin: package.json scripts as runnable buttons.",
   "author": "林垂铨 <mail@lincq.cn> (https://www.lincq.cn)",
   "license": "MIT",

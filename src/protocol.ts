@@ -86,9 +86,9 @@ export type RunResult =
 
 declare module 'orca' {
   interface PluginRequests {
-    /** 不传 workspaceId 时扫描当前聚焦的工作区；force 跳过 worker 缓存。 */
+    /** 不传 workspaceId 时扫描当前聚焦的工作区；branch 覆盖 workspace.list 中可能滞后的分支。 */
     'packageScripts.scan': {
-      input: { workspaceId?: string; force?: boolean } | undefined
+      input: { workspaceId?: string; branch?: string; force?: boolean } | undefined
       output: ScanResult
     }
     'packageScripts.run': {

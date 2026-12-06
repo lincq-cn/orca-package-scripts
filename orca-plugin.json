@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "package-scripts",
   "name": "Package Scripts",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "在状态栏一键打开 Package Scripts，按包分组列出 package.json 里的 scripts，点一下即可在终端中运行。",
   "author": {
     "name": "林垂铨",

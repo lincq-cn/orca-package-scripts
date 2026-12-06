@@ -370,6 +370,7 @@ export function mount(): void {
     try {
       const next = await orca.plugin.request('packageScripts.scan', {
         ...(boundWorkspaceId ? { workspaceId: boundWorkspaceId } : {}),
+        ...(currentBranch ? { branch: currentBranch } : {}),
         force
       })
       if (requestGeneration !== generation) return

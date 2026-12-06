@@ -59,6 +59,18 @@ beforeEach(async () => {
   })
 })
 
+function localWorkspace(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'w1',
+    kind: 'folder',
+    name: 'fixture',
+    path: workerRoot,
+    branch: 'main',
+    hostId: 'local',
+    ...overrides
+  }
+}
+
 test('globToRegExp 支持 *、**，且 /** 能匹配目录本身', () => {
   assert.equal(globToRegExp('packages/*').test('packages/app'), true)
   assert.equal(globToRegExp('packages/*').test('packages/app/sub'), false)
@@ -363,16 +375,7 @@ test('worker scan 为聚焦工作区刷新状态栏脚本数', async () => {
   const host = mockHost({
     results: {
       'workspace.list': {
-        workspaces: [
-          {
-            id: 'w1',
-            kind: 'folder',
-            name: 'fixture',
-            path: workerRoot,
-            branch: 'main',
-            hostId: 'local'
-          }
-        ],
+        workspaces: [localWorkspace()],
         truncated: false
       },
       'workspace.readContext': {
@@ -386,6 +389,7 @@ test('worker scan 为聚焦工作区刷新状态栏脚本数', async () => {
   const worker = await mountWorker(main, { host })
   const result = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
   if (!result.ok) assert.fail('本地工作区应扫描成功')
+  await new Promise((resolve) => setTimeout(resolve, 10))
 
   assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
     id: 'scripts',
@@ -396,22 +400,32 @@ test('worker scan 为聚焦工作区刷新状态栏脚本数', async () => {
   await worker.deactivate()
 })
 
+test('worker scan 用请求分支覆盖滞后的 workspace.list', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [localWorkspace({ branch: 'main' })], truncated: false },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: 'feature',
+        displayName: 'fixture',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', {
+    workspaceId: 'w1',
+    branch: 'feature'
+  })
+  if (!result.ok) assert.fail('本地工作区应扫描成功')
+  assert.equal(result.workspace.branch, 'feature')
+  await worker.deactivate()
+})
+
 test('worker scan 返回包并按设置过滤', async () => {
   const host = mockHost({
     results: {
-      'workspace.list': {
-        workspaces: [
-          {
-            id: 'w1',
-            kind: 'folder',
-            name: 'fixture',
-            path: workerRoot,
-            branch: 'main',
-            hostId: 'local'
-          }
-        ],
-        truncated: false
-      }
+      'workspace.list': { workspaces: [localWorkspace()], truncated: false }
     },
     settings: { exclude: 'packages/legacy/**', packageManager: 'pnpm' }
   })

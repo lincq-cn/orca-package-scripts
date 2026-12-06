@@ -134,16 +134,12 @@ async function showScriptCount(orca: OrcaWorkerApi, scriptCount: number): Promis
     await hideStatusBar(orca)
     return
   }
-  try {
-    await orca.host.call('statusBar.update', {
-      id: 'scripts',
-      visible: true,
-      text: `${scriptCount} 个脚本`,
-      tooltip: '打开 Package Scripts'
-    })
-  } catch (error) {
-    orca.log(`Package Scripts 状态栏更新失败：${errorMessage(error)}`)
-  }
+  await orca.host.call('statusBar.update', {
+    id: 'scripts',
+    visible: true,
+    text: `${scriptCount} 个脚本`,
+    tooltip: '打开 Package Scripts'
+  })
 }
 
 /**
@@ -257,21 +253,16 @@ export default function activate(orca: OrcaWorkerApi): void {
         if (!isLocalHost(workspace.hostId)) {
           return { ok: false, code: 'unsupported_host', message: '仅支持本地工作区' }
         }
-        const result = await scanWorkspace(orca, workspace, input?.force === true, context.signal)
-        if (result.ok) {
-          // A manual refresh can add the first script to a workspace whose status item is hidden.
-          // Status updates are best-effort and must not turn a successful scan into an error.
-          try {
-            const focused = await orca.host.call('workspace.readContext')
-            if (focused?.workspaceId === result.workspace.id) {
-              statusKey = `${result.workspace.id}\0${focused.branch ?? ''}`
-              const scriptCount = result.packages.reduce((sum, pkg) => sum + pkg.scripts.length, 0)
-              await showScriptCount(orca, scriptCount)
-            }
-          } catch (statusError) {
-            orca.log(`Package Scripts 状态栏更新失败：${errorMessage(statusError)}`)
-          }
-        }
+        const target =
+          workspaceId !== undefined &&
+          input?.branch !== undefined &&
+          input.branch !== workspace.branch
+            ? { ...workspace, branch: input.branch }
+            : workspace
+        const result = await scanWorkspace(orca, target, input?.force === true, context.signal)
+        // Let the status bar re-read the focused branch and cache key on its own; this
+        // request must return as soon as the scan is done.
+        if (result.ok) void refreshStatusBar(orca)
         return result
       } catch (error) {
         return { ok: false, code: 'scan_failed', message: errorMessage(error) }
