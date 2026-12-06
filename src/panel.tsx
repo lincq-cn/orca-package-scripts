@@ -243,6 +243,19 @@ function clearWorkspace(): void {
 export function setup(ctx: PanelContext): void {
   lastKey = null
   panelSignal = ctx.signal
+  // 先把上次的扫描结果同步上屏，避免等待 workspace.changed 首帧时闪“正在扫描”。
+  const cached = read(scanCache)
+  if (cached) {
+    const [workspaceId, branch] = cached.key.split('\0')
+    if (workspaceId && branch !== undefined) {
+      set(workspace, {
+        workspaceId,
+        branch,
+        displayName: cached.result.workspace.name
+      })
+      applyScan(cached.result)
+    }
+  }
   ctx.subscriptions.push(
     on('workspace.changed', ({ context }) => {
       if (!context?.workspaceId) {

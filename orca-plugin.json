@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "package-scripts",
   "name": "Package Scripts",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "扫描工作区里的 package.json，按包分组列出 scripts，点一下即可在终端中运行。",
   "author": {
     "name": "林垂铨",
@@ -25,13 +25,21 @@
       "theme": "dark"
     }
   ],
-  "engines": { "orca": ">=1.4.248" },
+  "engines": {
+    "orca": ">=1.4.248"
+  },
   "pluginApi": 1,
   "main": "src/worker.ts",
   "capabilities": [
-    { "kind": "workspace:read" },
-    { "kind": "terminal:send" },
-    { "kind": "settings:own" }
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "settings:own"
+    }
   ],
   "contributes": {
     "panels": [
@@ -49,8 +57,20 @@
         "title": "包管理器",
         "description": "auto 时先读 packageManager 字段，再按 lockfile 探测。",
         "type": "string",
-        "enum": ["auto", "npm", "pnpm", "yarn", "bun"],
-        "enumLabels": ["自动", "npm", "pnpm", "yarn", "bun"],
+        "enum": [
+          "auto",
+          "npm",
+          "pnpm",
+          "yarn",
+          "bun"
+        ],
+        "enumLabels": [
+          "自动",
+          "npm",
+          "pnpm",
+          "yarn",
+          "bun"
+        ],
         "default": "auto"
       },
       {
