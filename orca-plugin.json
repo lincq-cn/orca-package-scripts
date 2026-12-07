@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "package-scripts",
   "name": "Package Scripts",
-  "version": "1.1.15",
+  "version": "1.1.16",
   "description": "Open Package Scripts from the status bar and run any package.json script in one click. 在状态栏按包分组列出 package.json 里的 scripts，点一下即可在终端中运行。",
   "author": {
     "name": "林垂铨",
@@ -22,6 +22,30 @@
       "path": "assets/screenshot.png",
       "alt": "The Package Scripts editor lists package.json files and their runnable scripts. 编辑器视图列出工作区里的 package.json 与可运行脚本。",
       "caption": "Scripts grouped by package; click play to run one. 按包分组，点击播放按钮即可运行脚本。",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/page-1-statusbar.png",
+      "alt": "Step 1: the Orca status bar, with the script count circled. 第 1 步：圈出状态栏的脚本计数。",
+      "caption": "Open Package Scripts from the status bar. 从状态栏打开 Package Scripts。",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/page-2-view.png",
+      "alt": "Step 2: the editor, with callouts for search, packages, play buttons and badges. 第 2 步：编辑器视图的搜索、包、播放按钮与徽章标注。",
+      "caption": "Search, expand and run scripts from one view. 在一个视图里搜索、展开并运行脚本。",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/page-3-switch.png",
+      "alt": "Step 3: the package.json tab toolbar; pen, source and changes icons circled. 第 3 步：圈出标签页工具栏的笔尖、源码与更改图标。",
+      "caption": "Switch from the package.json tab toolbar. 在 package.json 标签页工具栏切换视图。",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/page-4-run.png",
+      "alt": "Step 4: a terminal running npm run build, with the new tab, cd and output annotated. 第 4 步：终端运行 build，标注新 tab、cd 与实时输出。",
+      "caption": "Runs in a new terminal tab, cd'd to the package. 在新终端 tab 中运行，自动 cd 到包目录。",
       "theme": "dark"
     }
   ],

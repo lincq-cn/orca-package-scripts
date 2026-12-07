@@ -17,7 +17,7 @@ orca plugin install lincq-cn.package-scripts
 社区目录会自动索引 [lincq-cn/orca-package-scripts](https://github.com/lincq-cn/orca-package-scripts) 最新的 `vX.Y.Z` tag，通常一小时内出现。收录前可以先按 tag 安装：
 
 ```sh
-orca plugin install lincq-cn/orca-package-scripts@v1.1.15
+orca plugin install lincq-cn/orca-package-scripts@v1.1.16
 ```
 
 两种方式都会要求批准 trusted-worker 权限，按提示执行带 `--approve <fingerprint>` 的命令即可。Git 安装的 publisher 按仓库 owner 派生，安装身份为 `lincq-cn.package-scripts`。
@@ -25,7 +25,7 @@ orca plugin install lincq-cn/orca-package-scripts@v1.1.15
 如果要从本地目录安装，先提交（`orca plugin install` 按 `HEAD` 安装）再安装该目录：
 
 ```sh
-git add -A && git commit -m "release: v1.1.15"
+git add -A && git commit -m "release: v1.1.16"
 orca plugin install .
 ```
 

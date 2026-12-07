@@ -17,7 +17,7 @@ orca plugin install lincq-cn.package-scripts
 The community directory indexes the newest `vX.Y.Z` tag of [lincq-cn/orca-package-scripts](https://github.com/lincq-cn/orca-package-scripts), usually within about an hour. Until it appears, install the tag directly:
 
 ```sh
-orca plugin install lincq-cn/orca-package-scripts@v1.1.15
+orca plugin install lincq-cn/orca-package-scripts@v1.1.16
 ```
 
 Either way Orca asks you to approve trusted-worker permissions; rerun with the suggested `--approve <fingerprint>` flag. A Git install derives the publisher from the repository owner, so the installed identity is `lincq-cn.package-scripts`.
@@ -25,7 +25,7 @@ Either way Orca asks you to approve trusted-worker permissions; rerun with the s
 To install a local checkout instead, commit first (`orca plugin install` uses `HEAD`) and install the folder:
 
 ```sh
-git add -A && git commit -m "release: v1.1.15"
+git add -A && git commit -m "release: v1.1.16"
 orca plugin install .
 ```
 
