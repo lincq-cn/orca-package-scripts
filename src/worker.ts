@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { access, readFile, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
@@ -64,6 +65,15 @@ async function findWorkspace(
 /** `hostId` 为 null 或 `local` 才是本机工作区；`ssh:*` / `runtime:*` 都算远程。 */
 function isLocalHost(hostId: string | null | undefined): boolean {
   return hostId === null || hostId === 'local'
+}
+
+/**
+ * Orca's “全局” workspace is the user's home directory. Recursing it would count every
+ * project under home (often well over a thousand scripts), which is not a useful status bar
+ * number; keep the status bar for real projects.
+ */
+function isGlobalWorkspace(workspacePath: string): boolean {
+  return path.resolve(workspacePath) === path.resolve(homedir())
 }
 
 async function readSettings(orca: OrcaWorkerApi): Promise<ScanSettings> {
@@ -200,6 +210,7 @@ async function updateStatusFromScan(orca: OrcaWorkerApi, result: ScanOk): Promis
   }
   // A newer refresh owns the status bar now; do not let this older scan overwrite it.
   if (observed !== statusSequence) return
+  if (isGlobalWorkspace(result.workspace.path)) return
   if (
     focused?.workspaceId !== result.workspace.id ||
     focused.branch !== result.workspace.branch
@@ -252,7 +263,7 @@ async function refreshStatusBar(
 
     const workspace = await findWorkspace(orca, context.workspaceId)
     if (token !== statusSequence) return
-    if (!workspace || !isLocalHost(workspace.hostId)) {
+    if (!workspace || !isLocalHost(workspace.hostId) || isGlobalWorkspace(workspace.path)) {
       statusKey = null
       await hideStatusBar(orca, token)
       return

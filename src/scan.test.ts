@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, assert, beforeEach, mockHost, mountWorker, test } from 'orca/testing'
 import {
@@ -440,6 +440,30 @@ test('workspace.changed 使用事件 context 隐藏无脚本工作区', async ()
     }
   })
   await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+    id: 'scripts',
+    visible: false
+  })
+  await worker.deactivate()
+})
+
+test('全局工作区（用户主目录）不显示状态栏脚本数', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [localWorkspace({ name: '全局', path: homedir() })],
+        truncated: false
+      },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: '',
+        displayName: '全局',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  await new Promise((resolve) => setTimeout(resolve, 20))
   assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
     id: 'scripts',
     visible: false

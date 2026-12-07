@@ -9,7 +9,7 @@ Orca 插件：递归扫描工作区里的 `package.json`，按包分组列出 `s
 从本地目录安装正式版本（不是 `dev load` 的开发插件）：
 
 ```sh
-git add -A && git commit -m "release: v1.1.10"
+git add -A && git commit -m "release: v1.1.11"
 orca plugin install .
 ```
 
@@ -26,6 +26,7 @@ orca plugin install .
 - 也可以在编辑器的 **Open With** 里选择 **Package Scripts**；因为 `package.json` 默认仍由 Orca 源码编辑器打开，所以这里使用 `priority: "option"`。
 - 视图首次加载时按当前打开的 `package.json` 内容定位对应包，只展开这个包，其他包保持折叠；分支切换后会重新定位。
 - 没有脚本的项目不显示状态栏项；没有打开的工作区或远程工作区也不会显示。切换工作区或分支时先隐藏旧计数，再扫描新目录，避免慢扫描期间短暂显示上一个工作区的脚本数。
+- Orca 的「全局」工作区是用户主目录，递归统计会把主目录下所有项目的脚本加在一起（常见上千个），因此状态栏不为它显示脚本数；仍可从命令面板打开视图。
 
 ## 功能
 
