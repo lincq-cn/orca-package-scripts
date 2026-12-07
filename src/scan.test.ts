@@ -400,6 +400,53 @@ test('worker scan 为聚焦工作区刷新状态栏脚本数', async () => {
   await worker.deactivate()
 })
 
+test('workspace.changed 使用事件 context 隐藏无脚本工作区', async () => {
+  const emptyRoot = await makeTempDir()
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [
+          localWorkspace(),
+          localWorkspace({ id: 'w2', name: 'empty', path: emptyRoot })
+        ],
+        truncated: false
+      },
+      // Deliberately stale: the event context is the only reliable source after a switch.
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: 'main',
+        displayName: 'fixture',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const initial = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
+  if (!initial.ok) assert.fail('首次扫描应成功')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+    id: 'scripts',
+    visible: true,
+    text: '4 个脚本',
+    tooltip: '打开 Package Scripts'
+  })
+
+  await worker.emit('workspace.changed', {
+    context: {
+      workspaceId: 'w2',
+      branch: 'main',
+      displayName: 'empty',
+      terminals: []
+    }
+  })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+    id: 'scripts',
+    visible: false
+  })
+  await worker.deactivate()
+})
+
 test('worker scan 无 workspaceId 时使用聚焦 context 的分支', async () => {
   const host = mockHost({
     results: {

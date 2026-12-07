@@ -31,6 +31,11 @@ type WorkspaceRow = {
   hostId: string | null
 }
 type CachedScan = { key: string; result: ScanOk }
+type WorkspaceContext = {
+  workspaceId?: string
+  branch: string
+  displayName?: string
+}
 
 const SCAN_CACHE_LIMIT = 8
 const OPEN_EDITOR_TIMEOUT_MS = 10_000
@@ -160,7 +165,8 @@ async function hideStatusBar(orca: OrcaWorkerApi, token = statusSequence): Promi
 async function showScriptCount(
   orca: OrcaWorkerApi,
   scriptCount: number,
-  token = statusSequence
+  token = statusSequence,
+  truncated = false
 ): Promise<void> {
   if (scriptCount === 0) {
     await hideStatusBar(orca, token)
@@ -170,7 +176,7 @@ async function showScriptCount(
   await orca.host.call('statusBar.update', {
     id: 'scripts',
     visible: true,
-    text: `${scriptCount} 个脚本`,
+    text: `${scriptCount}${truncated ? '+' : ''} 个脚本`,
     tooltip: '打开 Package Scripts'
   })
 }
@@ -179,20 +185,35 @@ function scriptCountOf(result: ScanOk): number {
   return result.packages.reduce((sum, pkg) => sum + pkg.scripts.length, 0)
 }
 
-/** Applies a just-finished scan to the status bar only when it describes the focused checkout. */
-function updateStatusFromScan(
-  orca: OrcaWorkerApi,
-  result: ScanOk,
-  focusedWorkspaceId: string | undefined,
-  focusedBranch: string | null | undefined
-): void {
-  if (focusedWorkspaceId !== result.workspace.id || focusedBranch !== result.workspace.branch) return
+/**
+ * Applies a just-finished scan to the status bar only when it still describes the focused
+ * checkout. A scan can outlive a workspace switch, so the context is read again here instead
+ * of trusting the one captured when the request started.
+ */
+async function updateStatusFromScan(orca: OrcaWorkerApi, result: ScanOk): Promise<void> {
+  const observed = statusSequence
+  let focused: WorkspaceContext | null
+  try {
+    focused = await orca.host.call('workspace.readContext')
+  } catch {
+    return
+  }
+  // A newer refresh owns the status bar now; do not let this older scan overwrite it.
+  if (observed !== statusSequence) return
+  if (
+    focused?.workspaceId !== result.workspace.id ||
+    focused.branch !== result.workspace.branch
+  ) {
+    return
+  }
   const token = ++statusSequence
   statusKey = statusKeyFor(result.workspace.id, result.workspace.branch)
-  void showScriptCount(orca, scriptCountOf(result), token).catch((error) => {
+  try {
+    await showScriptCount(orca, scriptCountOf(result), token, result.truncated)
+  } catch (error) {
     if (token !== statusSequence) return
     orca.log(`Package Scripts 状态栏更新失败：${errorMessage(error)}`)
-  })
+  }
 }
 
 /**
@@ -200,10 +221,19 @@ function updateStatusFromScan(
  * The worker stays alive because of `contributes.statusBarItems`, so one scan is enough
  * until the workspace, branch or settings change.
  */
-async function refreshStatusBar(orca: OrcaWorkerApi, force = false): Promise<void> {
+async function refreshStatusBar(
+  orca: OrcaWorkerApi,
+  force = false,
+  contextOverride?: WorkspaceContext | null
+): Promise<void> {
   const token = ++statusSequence
   try {
-    const context = await orca.host.call('workspace.readContext')
+    // `workspace.changed` already carries the new context. Reading it again can still answer
+    // the old workspace for a moment and leave the previous count on screen.
+    const context =
+      contextOverride === undefined
+        ? await orca.host.call('workspace.readContext')
+        : contextOverride
     if (token !== statusSequence) return
     if (!context?.workspaceId) {
       statusKey = null
@@ -212,7 +242,13 @@ async function refreshStatusBar(orca: OrcaWorkerApi, force = false): Promise<voi
     }
     const key = statusKeyFor(context.workspaceId, context.branch)
     if (!force && key === statusKey) return
+    const changed = key !== statusKey
     statusKey = key
+
+    // Hide the previous workspace's count before the new scan starts. Otherwise a slow scan
+    // leaves a stale (sometimes very large) number visible after switching directories.
+    if (changed) await hideStatusBar(orca, token)
+    if (token !== statusSequence) return
 
     const workspace = await findWorkspace(orca, context.workspaceId)
     if (token !== statusSequence) return
@@ -229,7 +265,7 @@ async function refreshStatusBar(orca: OrcaWorkerApi, force = false): Promise<voi
       force
     )
     if (token !== statusSequence) return
-    await showScriptCount(orca, scriptCountOf(result), token)
+    await showScriptCount(orca, scriptCountOf(result), token, result.truncated)
   } catch (error) {
     if (token !== statusSequence) return
     statusKey = null
@@ -335,9 +371,7 @@ export default function activate(orca: OrcaWorkerApi): void {
             ? { ...workspace, branch }
             : workspace
         const result = await scanWorkspace(orca, target, input?.force === true, context.signal)
-        if (result.ok) {
-          updateStatusFromScan(orca, result, focused?.workspaceId, focused?.branch)
-        }
+        if (result.ok) void updateStatusFromScan(orca, result)
         return result
       } catch (error) {
         return { ok: false, code: 'scan_failed', message: errorMessage(error) }
@@ -477,7 +511,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       void hideStatusBar(orca)
       return
     }
-    void refreshStatusBar(orca)
+    // Use the event's context: it is already the new workspace, while readContext can lag.
+    void refreshStatusBar(orca, false, context)
   })
 
   orca.settings.onDidChange((change) => {
