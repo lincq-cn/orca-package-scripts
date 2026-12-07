@@ -581,6 +581,12 @@ export default function activate(orca: OrcaWorkerApi): void {
           title,
           command
         })
+        // terminal.create opens in the background; bring the new tab to the front.
+        try {
+          await orca.host.call('terminal.focus', { terminalId })
+        } catch (error) {
+          orca.log(`无法聚焦终端 ${terminalId}：${errorMessage(error)}`)
+        }
 
         return { ok: true, terminalId, title, command }
       } catch (error) {

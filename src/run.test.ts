@@ -27,7 +27,8 @@ function createHost(settings: Record<string, string> = {}) {
   return mockHost({
     results: {
       'workspace.list': { workspaces: [localWorkspace()], truncated: false },
-      'terminal.create': { terminalId: 'term-1' }
+      'terminal.create': { terminalId: 'term-1' },
+      'terminal.focus': { focused: true }
     },
     settings
   })
@@ -81,6 +82,7 @@ test('run 构造 cd + 包管理器 + 脚本命令并返回 terminalId', async ()
     title: 'dev - packages/app',
     command
   })
+  assert.deepEqual(host.callsOf('terminal.focus').at(-1), { terminalId: 'term-1' })
   await worker.deactivate()
 })
 
