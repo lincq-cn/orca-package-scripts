@@ -265,6 +265,64 @@ function comparePackages(a: PackageInfo, b: PackageInfo): number {
   return a.relativeDir < b.relativeDir ? -1 : 1
 }
 
+export type PackageJsonProbe = 'found' | 'none' | 'timeout'
+
+/**
+ * 只回答“这棵目录树里有没有 package.json”，不解析、不读脚本。
+ * 没有 package.json 的工作区不必再跑完整扫描；超出预算时返回 timeout，
+ * 由调用方决定是否继续完整扫描（避免把深层 package.json 误判为不存在）。
+ */
+export async function probePackageJson(options: {
+  root: string
+  exclude?: string[]
+  timeBudgetMs?: number
+  now?: () => number
+  signal?: AbortSignal
+}): Promise<PackageJsonProbe> {
+  const root = path.resolve(options.root)
+  const now = options.now ?? Date.now
+  const startedAt = now()
+  const timeBudgetMs = options.timeBudgetMs ?? 1_000
+  const excludeMatchers = (options.exclude ?? []).map((pattern) => globToRegExp(pattern))
+  let timedOut = false
+
+  const visit = async (dir: string): Promise<boolean> => {
+    if (options.signal?.aborted) {
+      const error = new Error('扫描已取消')
+      error.name = 'AbortError'
+      throw error
+    }
+    if (now() - startedAt >= timeBudgetMs) {
+      timedOut = true
+      return false
+    }
+    let entries: Dirent[]
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      // 读不了目录就不能断言“没有 package.json”；交给完整扫描产出警告。
+      timedOut = true
+      return false
+    }
+    const relativeDir = toPosixRelative(root, dir)
+    const excluded = excludeMatchers.some((pattern) => pattern.test(relativeDir))
+    if (!excluded && entries.some((entry) => entry.name === 'package.json')) return true
+
+    const subdirs = entries
+      .filter((entry) => entry.isDirectory() && !isSkippedDirName(entry.name))
+      .map((entry) => entry.name)
+      .sort()
+    for (const name of subdirs) {
+      if (await visit(path.join(dir, name))) return true
+      if (timedOut) return false
+    }
+    return false
+  }
+
+  if (await visit(root)) return 'found'
+  return timedOut ? 'timeout' : 'none'
+}
+
 /**
  * 递归扫描工作区里的 package.json，返回带包管理器与过滤后脚本的包列表。
  * 无效/不可读的 package.json 记 warning 后继续；达到上限或时间预算时返回

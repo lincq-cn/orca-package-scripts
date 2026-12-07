@@ -10,6 +10,7 @@ import {
   buildRunCommand,
   buildRunTitle,
   isPlainObject,
+  probePackageJson,
   readPackageJsonFile,
   resolvePackageManager,
   scanPackages,
@@ -39,12 +40,15 @@ type WorkspaceContext = {
 }
 
 const SCAN_CACHE_LIMIT = 8
+const PACKAGE_JSON_PROBE_MS = 1_000
 const OPEN_EDITOR_TIMEOUT_MS = 10_000
 const scanCache = new Map<string, CachedScan>()
 /** The focused workspace the status bar item currently describes. */
 let statusKey: string | null = null
 /** Bumped by every status-bar write or refresh; stale async work checks it before writing. */
 let statusSequence = 0
+/** Cancels the previous status-bar scan when the focused workspace changes again. */
+let statusScanAbort: AbortController | null = null
 
 function statusKeyFor(workspaceId: string, branch: string | null | undefined): string {
   return `${workspaceId}\0${branch ?? ''}`
@@ -72,15 +76,25 @@ function isLocalHost(hostId: string | null | undefined): boolean {
  * project under home (often well over a thousand scripts), which is not a useful status bar
  * number; keep the status bar for real projects.
  */
+const HOME_DIR = path.resolve(homedir())
+
 function isGlobalWorkspace(workspacePath: string): boolean {
-  return path.resolve(workspacePath) === path.resolve(homedir())
+  return path.resolve(workspacePath) === HOME_DIR
+}
+
+/** The status bar only describes local, non-global workspaces. */
+function statusBarEligible(workspace: { hostId: string | null | undefined; path: string }): boolean {
+  return isLocalHost(workspace.hostId) && !isGlobalWorkspace(workspace.path)
 }
 
 async function readSettings(orca: OrcaWorkerApi): Promise<ScanSettings> {
-  const [packageManager, exclude, excludeScripts] = await Promise.all(
-    SCAN_SETTING_KEYS.map((key) => orca.settings.get(key))
-  )
-  return normalizeScanSettings({ packageManager, exclude, excludeScripts })
+  const [autoDetect, packageManager, exclude, excludeScripts] = await Promise.all([
+    orca.settings.get('autoDetect'),
+    orca.settings.get('packageManager'),
+    orca.settings.get('exclude'),
+    orca.settings.get('excludeScripts')
+  ])
+  return normalizeScanSettings({ autoDetect, packageManager, exclude, excludeScripts })
 }
 
 function cacheScan(workspaceId: string, entry: CachedScan): void {
@@ -90,6 +104,23 @@ function cacheScan(workspaceId: string, entry: CachedScan): void {
     const oldest = scanCache.keys().next().value
     if (oldest === undefined) break
     scanCache.delete(oldest)
+  }
+}
+
+function emptyScan(workspace: WorkspaceRow, warnings: ScanOk['warnings'] = []): ScanOk {
+  return {
+    ok: true,
+    workspace: {
+      id: workspace.id,
+      name: workspace.name,
+      path: workspace.path,
+      branch: workspace.branch,
+      hostId: workspace.hostId
+    },
+    packages: [],
+    truncated: false,
+    elapsedMs: 0,
+    warnings
   }
 }
 
@@ -105,6 +136,29 @@ async function scanWorkspace(
     const cached = scanCache.get(workspace.id)
     if (cached?.key === key) return cached.result
   }
+
+  if (!settings.autoDetect) {
+    const answer = emptyScan(workspace, [
+      { path: 'settings:autoDetect', message: '自动检测已关闭，请打开 Package Scripts 设置开启' }
+    ])
+    return answer
+  }
+
+  // 全局工作区是用户主目录，递归扫描只会把整个 home 的项目加在一起；直接跳过。
+  if (isGlobalWorkspace(workspace.path)) {
+    return emptyScan(workspace, [
+      { path: workspace.path, message: '全局工作区不扫描，请打开具体项目' }
+    ])
+  }
+
+  // 先花最多 1 秒确认树里有没有 package.json；没有就不必跑完整扫描。
+  const probe = await probePackageJson({
+    root: workspace.path,
+    exclude: settings.exclude,
+    timeBudgetMs: PACKAGE_JSON_PROBE_MS,
+    signal
+  })
+  if (probe === 'none') return emptyScan(workspace)
 
   const result = await scanPackages({
     root: workspace.path,
@@ -127,7 +181,8 @@ async function scanWorkspace(
     },
     ...result
   }
-  // 空结果不缓存：新增脚本后，重新打开视图或刷新就能立即看到。
+  // 空结果不缓存：新增 package.json 后，重新打开视图或刷新就能立即看到。
+  // 1 秒探测已让重复检查保持很低的成本。
   if (answer.packages.length > 0) cacheScan(workspace.id, { key, result: answer })
   else scanCache.delete(workspace.id)
   return answer
@@ -201,6 +256,7 @@ function scriptCountOf(result: ScanOk): number {
  * of trusting the one captured when the request started.
  */
 async function updateStatusFromScan(orca: OrcaWorkerApi, result: ScanOk): Promise<void> {
+  if (!statusBarEligible(result.workspace)) return
   const observed = statusSequence
   let focused: WorkspaceContext | null
   try {
@@ -210,7 +266,6 @@ async function updateStatusFromScan(orca: OrcaWorkerApi, result: ScanOk): Promis
   }
   // A newer refresh owns the status bar now; do not let this older scan overwrite it.
   if (observed !== statusSequence) return
-  if (isGlobalWorkspace(result.workspace.path)) return
   if (
     focused?.workspaceId !== result.workspace.id ||
     focused.branch !== result.workspace.branch
@@ -238,6 +293,9 @@ async function refreshStatusBar(
   contextOverride?: WorkspaceContext | null
 ): Promise<void> {
   const token = ++statusSequence
+  const controller = new AbortController()
+  statusScanAbort?.abort()
+  statusScanAbort = controller
   try {
     // `workspace.changed` already carries the new context. Reading it again can still answer
     // the old workspace for a moment and leave the previous count on screen.
@@ -263,8 +321,10 @@ async function refreshStatusBar(
 
     const workspace = await findWorkspace(orca, context.workspaceId)
     if (token !== statusSequence) return
-    if (!workspace || !isLocalHost(workspace.hostId) || isGlobalWorkspace(workspace.path)) {
-      statusKey = null
+    if (!workspace || !statusBarEligible(workspace)) {
+      // Keep the key for an ineligible-but-known workspace so repeat events short-circuit;
+      // a missing workspace must stay uncached in case it appears later.
+      statusKey = workspace ? key : null
       await hideStatusBar(orca, token)
       return
     }
@@ -273,7 +333,8 @@ async function refreshStatusBar(
     const result = await scanWorkspace(
       orca,
       workspace.branch === context.branch ? workspace : { ...workspace, branch: context.branch },
-      force
+      force,
+      controller.signal
     )
     if (token !== statusSequence) return
     await showScriptCount(orca, scriptCountOf(result), token, result.truncated)
@@ -282,6 +343,8 @@ async function refreshStatusBar(
     statusKey = null
     await hideStatusBar(orca, token)
     orca.log(`Package Scripts 状态栏更新失败：${errorMessage(error)}`)
+  } finally {
+    if (statusScanAbort === controller) statusScanAbort = null
   }
 }
 
@@ -336,6 +399,9 @@ async function openInEditor(orca: OrcaWorkerApi): Promise<string> {
   if (!workspace) throw new Error('找不到当前工作区')
   if (!isLocalHost(workspace.hostId)) throw new Error('仅支持本地工作区')
 
+  const settings = await readSettings(orca)
+  if (!settings.autoDetect) throw new Error('自动检测已关闭，请在设置中开启')
+
   // Workspaces without a root package.json (common in monorepos) still deserve an entry
   // point. Refresh first so a package whose last script was removed is not opened from cache.
   const scan = await scanWorkspace(orca, workspace, true)
@@ -347,12 +413,22 @@ async function openInEditor(orca: OrcaWorkerApi): Promise<string> {
   return '已打开 Package Scripts'
 }
 
+/** Clears worker-scoped caches and status-bar state; also keeps test runs isolated. */
+export function resetScanState(): void {
+  statusScanAbort?.abort()
+  statusScanAbort = null
+  scanCache.clear()
+  statusKey = null
+  statusSequence = 0
+}
+
 /**
  * 注册扫描/运行请求、状态栏入口与工作区事件。
  * @Author: lcq
  * @AI: Claude Code | Anthropic
  */
 export default function activate(orca: OrcaWorkerApi): void {
+  resetScanState()
   orca.panels.handle(
     'packageScripts.scan',
     async (input, context): Promise<ScanResult> => {

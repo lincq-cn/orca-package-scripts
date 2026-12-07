@@ -11,9 +11,15 @@ export type PackageInfo = {
 }
 
 /** 扫描结果会随这些设置变化；面板缓存键与 worker 读取共用同一份列表。 */
-export const SCAN_SETTING_KEYS = ['packageManager', 'exclude', 'excludeScripts'] as const
+export const SCAN_SETTING_KEYS = [
+  'autoDetect',
+  'packageManager',
+  'exclude',
+  'excludeScripts'
+] as const
 
 export type ScanSettings = {
+  autoDetect: boolean
   packageManager: PackageManager | 'auto'
   exclude: string[]
   excludeScripts: string[]
@@ -36,11 +42,13 @@ function isPackageManagerSetting(value: unknown): value is PackageManager | 'aut
 
 /** worker 执行扫描与面板缓存键共用同一套设置归一化，避免 '' 与 undefined 造成假差异。 */
 export function normalizeScanSettings(input: {
+  autoDetect: unknown
   packageManager: unknown
   exclude: unknown
   excludeScripts: unknown
 }): ScanSettings {
   return {
+    autoDetect: input.autoDetect !== false,
     packageManager: isPackageManagerSetting(input.packageManager) ? input.packageManager : 'auto',
     exclude: splitLines(input.exclude),
     excludeScripts: splitLines(input.excludeScripts)

@@ -7,6 +7,7 @@ import {
   buildRunTitle,
   globToRegExp,
   parsePackageManagerField,
+  probePackageJson,
   resolvePackageManager,
   scanPackages,
   shellQuote,
@@ -166,6 +167,23 @@ test('resolvePackageManager 向上查找 lockfile 但不到工作区根之外', 
   await mkdir(innerPkg, { recursive: true })
   await touch(path.join(outer, 'yarn.lock'))
   assert.equal(await resolvePackageManager(innerPkg, innerRoot, 'auto'), 'npm')
+})
+
+test('probePackageJson 快速判断树里有没有 package.json', async () => {
+  const root = await makeTempDir()
+  await mkdir(path.join(root, 'node_modules', 'hidden'), { recursive: true })
+  await writeJson(path.join(root, 'node_modules', 'hidden', 'package.json'), {})
+  assert.equal(await probePackageJson({ root }), 'none')
+
+  await writeJson(path.join(root, 'packages', 'app', 'package.json'), {})
+  assert.equal(await probePackageJson({ root }), 'found')
+})
+
+test('probePackageJson 超出预算时返回 timeout', async () => {
+  const root = await makeTempDir()
+  let tick = 0
+  const now = () => tick++
+  assert.equal(await probePackageJson({ root, timeBudgetMs: 1, now }), 'timeout')
 })
 
 test('scanPackages 递归发现包，跳过 node_modules、隐藏目录和符号链接', async () => {
@@ -471,6 +489,80 @@ test('全局工作区（用户主目录）不显示状态栏脚本数', async ()
   await worker.deactivate()
 })
 
+test('worker scan 没有 package.json 时直接返回空结果', async () => {
+  const root = await makeTempDir()
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [localWorkspace({ path: root })],
+        truncated: false
+      },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: 'main',
+        displayName: 'empty',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
+  assert.equal(result.ok, true)
+  if (result.ok) assert.deepEqual(result.packages, [])
+  await worker.deactivate()
+})
+
+test('worker scan autoDetect 关闭时不扫描', async () => {
+  const host = mockHost({
+    settings: { autoDetect: false },
+    results: {
+      'workspace.list': {
+        workspaces: [localWorkspace()],
+        truncated: false
+      },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: 'main',
+        displayName: 'fixture',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
+  assert.equal(result.ok, true)
+  if (result.ok) {
+    assert.deepEqual(result.packages, [])
+    assert.match(result.warnings[0]?.message ?? '', /自动检测已关闭/)
+  }
+  await worker.deactivate()
+})
+
+test('worker scan 全局工作区直接返回提示，不递归扫描', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': {
+        workspaces: [localWorkspace({ name: '全局', path: homedir() })],
+        truncated: false
+      },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: '',
+        displayName: '全局',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
+  assert.equal(result.ok, true)
+  if (result.ok) {
+    assert.deepEqual(result.packages, [])
+    assert.match(result.warnings[0]?.message ?? '', /全局工作区不扫描/)
+  }
+  await worker.deactivate()
+})
+
 test('worker scan 无 workspaceId 时使用聚焦 context 的分支', async () => {
   const host = mockHost({
     results: {
@@ -607,7 +699,7 @@ test('worker locate 报告内容相同的多个 package.json', async () => {
     }
   })
   const worker = await mountWorker(main, { host })
-  await worker.request('packageScripts.scan', { workspaceId: 'w1', force: true })
+  await worker.request('packageScripts.scan', { workspaceId: 'w1' })
   const text = await readFile(path.join(workerRoot, 'packages', 'app', 'package.json'), 'utf8')
   const result = await worker.request('packageScripts.locate', {
     workspaceId: 'w1',

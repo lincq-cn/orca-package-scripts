@@ -3,7 +3,7 @@
   "execution": "trusted-worker",
   "id": "package-scripts",
   "name": "Package Scripts",
-  "version": "1.1.11",
+  "version": "1.1.12",
   "description": "在状态栏一键打开 Package Scripts，按包分组列出 package.json 里的 scripts，点一下即可在终端中运行。",
   "author": {
     "name": "林垂铨",
@@ -78,6 +78,13 @@
       }
     ],
     "settings": [
+      {
+        "key": "autoDetect",
+        "title": "自动检测",
+        "description": "关闭后不扫描 package.json，状态栏隐藏；适合超大目录或只想手动使用的场景。",
+        "type": "boolean",
+        "default": true
+      },
       {
         "key": "packageManager",
         "title": "包管理器",
