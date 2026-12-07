@@ -7,6 +7,7 @@ import type {
   ScanResult,
   ScanWarning
 } from '../src/protocol'
+import { messagesFor, resolveLocale } from '../src/i18n'
 
 type LoadedScan = Extract<ScanResult, { ok: true }>
 
@@ -148,6 +149,8 @@ function matchesQuery(pkg: PackageInfo, script: PackageScript, query: string): b
 }
 
 export function mount(): void {
+  const locale = orca.locale
+  const t = messagesFor(resolveLocale(locale)).editor
   // Reading the document also tells Orca this frame is the editor for the open package.json.
   // The view itself is read-only, so no edit is ever applied.
   const documentPromise = orca.document?.get().catch(() => undefined)
@@ -159,16 +162,16 @@ export function mount(): void {
   const header = element('div', 'header')
   const titleRow = element('div', 'title-row')
   const title = element('span', 'title', 'Package Scripts')
-  const meta = element('span', 'meta', '正在扫描 package.json…')
+  const meta = element('span', 'meta', t.scanning)
   const badge = element('span', 'badge')
   badge.hidden = true
   const refresh = element('button', 'icon-button', '↻')
-  refresh.title = '重新扫描'
-  refresh.setAttribute('aria-label', '重新扫描')
+  refresh.title = t.rescan
+  refresh.setAttribute('aria-label', t.rescan)
   const search = element('input', 'search')
   search.type = 'search'
-  search.placeholder = '搜索脚本、命令或包'
-  search.setAttribute('aria-label', '搜索脚本')
+  search.placeholder = t.searchPlaceholder
+  search.setAttribute('aria-label', t.searchAria)
   titleRow.append(title, meta, badge, refresh)
   header.append(titleRow, search)
   const content = element('div', 'content')
@@ -203,12 +206,16 @@ export function mount(): void {
     const box = element('div', 'message warning')
     const list = element('ul', 'warning-list')
     for (const warning of warnings.slice(0, MAX_WARNINGS)) {
-      const item = element('li', undefined, `${warning.path}：${clip(warning.message)}`)
+      const item = element(
+        'li',
+        undefined,
+        `${warning.path}${t.warningSeparator}${clip(warning.message)}`
+      )
       list.append(item)
     }
     box.append(list)
     if (warnings.length > MAX_WARNINGS) {
-      box.append(element('div', undefined, `还有 ${warnings.length - MAX_WARNINGS} 条警告未显示`))
+      box.append(element('div', undefined, t.moreWarnings(warnings.length - MAX_WARNINGS)))
     }
     return box
   }
@@ -226,8 +233,8 @@ export function mount(): void {
     if (failure) text.append(element('div', 'script-error', failure))
 
     const play = element('button', 'play', runningKey === key ? '…' : '▶')
-    play.title = `运行 ${script.name}`
-    play.setAttribute('aria-label', `运行 ${script.name}`)
+    play.title = t.runScript(script.name)
+    play.setAttribute('aria-label', t.runScript(script.name))
     play.disabled = runningKey !== ''
     play.addEventListener('click', () => {
       void run(pkg, script)
@@ -265,7 +272,7 @@ export function mount(): void {
       }
     }
     if (results.length === 0) {
-      box.append(element('div', 'empty', `没有匹配“${query.trim()}”的脚本`))
+      box.append(element('div', 'empty', t.noMatch(query.trim())))
       return box
     }
     for (const entry of results.slice(0, MAX_SEARCH_RESULTS)) {
@@ -275,9 +282,7 @@ export function mount(): void {
       box.append(row)
     }
     if (results.length > MAX_SEARCH_RESULTS) {
-      box.append(
-        element('div', 'truncated', `还有 ${results.length - MAX_SEARCH_RESULTS} 条，继续输入缩小范围`)
-      )
+      box.append(element('div', 'truncated', t.moreResults(results.length - MAX_SEARCH_RESULTS)))
     }
     return box
   }
@@ -299,7 +304,7 @@ export function mount(): void {
       rows += scripts.length
       shownPackages += 1
       if (scripts.length < pkg.scripts.length) {
-        box.append(element('div', 'truncated', '已达到显示上限，请用搜索查找其余脚本。'))
+        box.append(element('div', 'truncated', t.displayLimit))
         break
       }
     }
@@ -309,18 +314,12 @@ export function mount(): void {
         element(
           'div',
           'truncated',
-          `为保持流畅，已显示 ${shownPackages} 个包；还有 ${loaded.packages.length - shownPackages} 个包，请用搜索查找。`
+          t.packagesLimit(shownPackages, loaded.packages.length - shownPackages)
         )
       )
     }
     if (loaded.truncated) {
-      const reason =
-        loaded.truncatedReason === 'time'
-          ? '扫描时间达到上限'
-          : loaded.truncatedReason === 'packages'
-            ? '包数量达到上限'
-            : '脚本数量达到上限'
-      box.append(element('div', 'truncated', `${reason}，结果不完整。`))
+      box.append(element('div', 'truncated', t.truncated(loaded.truncatedReason ?? 'scripts')))
     }
     if (loaded.warnings.length > 0) box.append(renderWarningList(loaded.warnings))
     return box
@@ -332,12 +331,12 @@ export function mount(): void {
     search.disabled = loading || current === null
     badge.hidden = current === null
     if (current) {
-      badge.textContent = `${current.packages.length} 个包 · ${countScripts(current.packages)} 个脚本`
+      badge.textContent = t.badge(current.packages.length, countScripts(current.packages))
     }
 
     if (!current) {
       if (error) showError(error)
-      else content.replaceChildren(element('div', 'empty', '正在扫描 package.json…'))
+      else content.replaceChildren(element('div', 'empty', t.scanning))
       return
     }
 
@@ -348,10 +347,8 @@ export function mount(): void {
     }
     if (current.packages.length === 0) {
       const empty = element('div', 'empty')
-      empty.append(element('strong', undefined, '没有 npm scripts'))
-      empty.append(
-        element('div', undefined, '当前工作区没有可运行的 package.json 脚本。修改 package.json 后点右上角刷新。')
-      )
+      empty.append(element('strong', undefined, t.noScriptsTitle))
+      empty.append(element('div', undefined, t.noScriptsBody))
       content.replaceChildren(empty)
       if (current.warnings.length > 0) content.append(renderWarningList(current.warnings))
       return
@@ -360,10 +357,7 @@ export function mount(): void {
   }
 
   const setIdleMeta = (loaded: LoadedScan, note = ''): void => {
-    const total = countScripts(loaded.packages)
-    setMeta(
-      `${loaded.workspace.name} · ${total} 个脚本 · ${loaded.elapsedMs} ms${note ? ` · ${note}` : ''}`
-    )
+    setMeta(t.meta(loaded.workspace.name, countScripts(loaded.packages), loaded.elapsedMs, note))
   }
 
   const locateOpenedPackage = async (
@@ -377,7 +371,8 @@ export function mount(): void {
     try {
       const located = await orca.plugin.request('packageScripts.locate', {
         workspaceId: scan.workspace.id,
-        text: document.content.text
+        text: document.content.text,
+        locale
       })
       return located.ok
         ? { dir: located.packageDir, matches: located.matches ?? 1 }
@@ -396,13 +391,14 @@ export function mount(): void {
       const next = await orca.plugin.request('packageScripts.scan', {
         ...(boundWorkspaceId ? { workspaceId: boundWorkspaceId } : {}),
         ...(currentBranch ? { branch: currentBranch } : {}),
-        force
+        force,
+        locale
       })
       if (requestGeneration !== generation) return
       if (!next.ok) {
         result = null
         error = next.message
-        setMeta(next.code === 'unsupported_host' ? '仅支持本地工作区' : '扫描失败')
+        setMeta(next.code === 'unsupported_host' ? t.unsupportedHost : t.scanFailed)
         return
       }
       const shouldLocate = !openedLocated && !next.truncated && next.packages.length > 0
@@ -417,14 +413,14 @@ export function mount(): void {
       }
       const note =
         located && located.matches > 1
-          ? `${located.matches} 个 package.json 内容相同，已展开第一个`
+          ? t.sameContent(located.matches)
           : ''
       setIdleMeta(next, note)
     } catch (requestError) {
       if (requestGeneration !== generation) return
       result = null
       error = requestError instanceof Error ? requestError.message : String(requestError)
-      setMeta('扫描失败')
+      setMeta(t.scanFailed)
     } finally {
       if (requestGeneration === generation) {
         loading = false
@@ -446,7 +442,8 @@ export function mount(): void {
       const answer: RunResult = await orca.plugin.request('packageScripts.run', {
         workspaceId: current.workspace.id,
         packageDir: pkg.dir,
-        script: script.name
+        script: script.name,
+        locale
       })
       if (runGeneration !== generation) return
       if (!answer.ok) runErrors.set(key, answer.message)

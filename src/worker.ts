@@ -23,6 +23,7 @@ import {
   type ScanResult,
   type ScanSettings
 } from './protocol'
+import { messagesFor, resolveLocale, type Locale } from './i18n'
 
 type ScanOk = Extract<ScanResult, { ok: true }>
 type WorkspaceRow = {
@@ -49,6 +50,24 @@ let statusKey: string | null = null
 let statusSequence = 0
 /** Cancels the previous status-bar scan when the focused workspace changes again. */
 let statusScanAbort: AbortController | null = null
+/**
+ * English is the default. The worker has no locale API, so the editor reports `orca.locale`
+ * with each request and the value is persisted for status bar scans after a restart.
+ */
+let pluginLocale: Locale = 'en'
+/** A request's locale is authoritative; a slow storage read must not overwrite it. */
+let localeFromRequest = false
+
+function rememberLocale(tag: unknown, orca: OrcaWorkerApi): void {
+  if (typeof tag !== 'string' || tag.trim() === '') return
+  const next = resolveLocale(tag)
+  localeFromRequest = true
+  if (next === pluginLocale) return
+  pluginLocale = next
+  void orca.storage.set('locale', next).catch(() => {
+    // Persisting the locale is a convenience; a failed write must not fail the request.
+  })
+}
 
 function statusKeyFor(workspaceId: string, branch: string | null | undefined): string {
   return `${workspaceId}\0${branch ?? ''}`
@@ -130,6 +149,7 @@ async function scanWorkspace(
   force: boolean,
   signal?: AbortSignal
 ): Promise<ScanOk> {
+  const messages = messagesFor(pluginLocale).worker
   const settings = await readSettings(orca)
   const key = JSON.stringify([workspace.branch ?? '', settings])
   if (!force) {
@@ -139,7 +159,7 @@ async function scanWorkspace(
 
   if (!settings.autoDetect) {
     const answer = emptyScan(workspace, [
-      { path: 'settings:autoDetect', message: '自动检测已关闭，请打开 Package Scripts 设置开启' }
+      { path: 'settings:autoDetect', message: messages.autoDetectOff }
     ])
     return answer
   }
@@ -147,7 +167,7 @@ async function scanWorkspace(
   // 全局工作区是用户主目录，递归扫描只会把整个 home 的项目加在一起；直接跳过。
   if (isGlobalWorkspace(workspace.path)) {
     return emptyScan(workspace, [
-      { path: workspace.path, message: '全局工作区不扫描，请打开具体项目' }
+      { path: workspace.path, message: messages.globalWorkspaceSkipped }
     ])
   }
 
@@ -156,7 +176,8 @@ async function scanWorkspace(
     root: workspace.path,
     exclude: settings.exclude,
     timeBudgetMs: PACKAGE_JSON_PROBE_MS,
-    signal
+    signal,
+    messages
   })
   if (probe === 'none') return emptyScan(workspace)
 
@@ -168,7 +189,8 @@ async function scanWorkspace(
     maxPackages: 300,
     maxScripts: 2000,
     timeBudgetMs: 10_000,
-    signal
+    signal,
+    messages
   })
   const answer: ScanOk = {
     ok: true,
@@ -238,11 +260,12 @@ async function showScriptCount(
     return
   }
   if (token !== statusSequence) return
+  const messages = messagesFor(pluginLocale).worker
   await orca.host.call('statusBar.update', {
     id: 'scripts',
     visible: true,
-    text: `${scriptCount}${truncated ? '+' : ''} 个脚本`,
-    tooltip: '打开 Package Scripts'
+    text: messages.statusBarText(scriptCount, truncated),
+    tooltip: messages.statusBarTooltip
   })
 }
 
@@ -278,7 +301,7 @@ async function updateStatusFromScan(orca: OrcaWorkerApi, result: ScanOk): Promis
     await showScriptCount(orca, scriptCountOf(result), token, result.truncated)
   } catch (error) {
     if (token !== statusSequence) return
-    orca.log(`Package Scripts 状态栏更新失败：${errorMessage(error)}`)
+    orca.log(`Package Scripts status bar update failed: ${errorMessage(error)}`)
   }
 }
 
@@ -342,7 +365,7 @@ async function refreshStatusBar(
     if (token !== statusSequence) return
     statusKey = null
     await hideStatusBar(orca, token)
-    orca.log(`Package Scripts 状态栏更新失败：${errorMessage(error)}`)
+    orca.log(`Package Scripts status bar update failed: ${errorMessage(error)}`)
   } finally {
     if (statusScanAbort === controller) statusScanAbort = null
   }
@@ -366,7 +389,10 @@ function orcaCliPath(): string {
   return existsSync(macApp) ? macApp : 'orca'
 }
 
-function openWithCli(filePath: string): Promise<void> {
+function openWithCli(
+  filePath: string,
+  messages: ReturnType<typeof messagesFor>['worker']
+): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false
     const child = spawn(orcaCliPath(), ['plugin', 'open', pluginKey(), '--editor', filePath], {
@@ -381,36 +407,37 @@ function openWithCli(filePath: string): Promise<void> {
     }
     const timer = setTimeout(() => {
       child.kill()
-      finish(new Error('打开编辑器超时'))
+      finish(new Error(messages.openEditorTimeout))
     }, OPEN_EDITOR_TIMEOUT_MS)
     child.once('error', (error) => finish(error))
     child.once('close', (code) => {
       if (code === 0) finish()
-      else finish(new Error(`打开编辑器失败（退出码 ${code ?? 'unknown'}）`))
+      else finish(new Error(messages.openEditorFailed(String(code ?? 'unknown'))))
     })
   })
 }
 
 /** Opens package.json in this plugin's custom editor, without creating any file in the project. */
 async function openInEditor(orca: OrcaWorkerApi): Promise<string> {
+  const messages = messagesFor(pluginLocale).worker
   const context = await orca.host.call('workspace.readContext')
-  if (!context?.workspaceId) throw new Error('没有打开的工作区')
+  if (!context?.workspaceId) throw new Error(messages.noOpenWorkspace)
   const workspace = await findWorkspace(orca, context.workspaceId)
-  if (!workspace) throw new Error('找不到当前工作区')
-  if (!isLocalHost(workspace.hostId)) throw new Error('仅支持本地工作区')
+  if (!workspace) throw new Error(messages.workspaceNotFound(context.workspaceId))
+  if (!isLocalHost(workspace.hostId)) throw new Error(messages.localOnly)
 
   const settings = await readSettings(orca)
-  if (!settings.autoDetect) throw new Error('自动检测已关闭，请在设置中开启')
+  if (!settings.autoDetect) throw new Error(messages.autoDetectOffSetting)
 
   // Workspaces without a root package.json (common in monorepos) still deserve an entry
   // point. Refresh first so a package whose last script was removed is not opened from cache.
   const scan = await scanWorkspace(orca, workspace, true)
   const target = scan.packages[0]
-  if (!target) throw new Error('没有 npm scripts')
+  if (!target) throw new Error(messages.noNpmScripts)
   const packageJson = path.join(target.dir, 'package.json')
   await access(packageJson)
-  await openWithCli(packageJson)
-  return '已打开 Package Scripts'
+  await openWithCli(packageJson, messages)
+  return messages.opened
 }
 
 /** Clears worker-scoped caches and status-bar state; also keeps test runs isolated. */
@@ -420,6 +447,8 @@ export function resetScanState(): void {
   scanCache.clear()
   statusKey = null
   statusSequence = 0
+  pluginLocale = 'en'
+  localeFromRequest = false
 }
 
 /**
@@ -432,22 +461,24 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle(
     'packageScripts.scan',
     async (input, context): Promise<ScanResult> => {
+      rememberLocale(input?.locale, orca)
+      const messages = messagesFor(pluginLocale).worker
       try {
         const focused = await orca.host.call('workspace.readContext')
         const workspaceId = input?.workspaceId ?? focused?.workspaceId
         if (!workspaceId) {
-          return { ok: false, code: 'workspace_not_found', message: '没有打开的工作区' }
+          return { ok: false, code: 'workspace_not_found', message: messages.noOpenWorkspace }
         }
         const workspace = await findWorkspace(orca, workspaceId)
         if (!workspace) {
           return {
             ok: false,
             code: 'workspace_not_found',
-            message: `找不到工作区：${workspaceId}`
+            message: messages.workspaceNotFound(workspaceId)
           }
         }
         if (!isLocalHost(workspace.hostId)) {
-          return { ok: false, code: 'unsupported_host', message: '仅支持本地工作区' }
+          return { ok: false, code: 'unsupported_host', message: messages.localOnly }
         }
         // The focused context carries the authoritative branch; workspace.list can lag.
         const contextBranch =
@@ -468,12 +499,16 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle(
     'packageScripts.locate',
-    async ({ workspaceId, text }) => {
+    async ({ workspaceId, text, locale }) => {
+      rememberLocale(locale, orca)
+      const messages = messagesFor(pluginLocale).worker
       try {
         const workspace = await findWorkspace(orca, workspaceId)
-        if (!workspace) return { ok: false as const, message: `找不到工作区：${workspaceId}` }
+        if (!workspace) {
+          return { ok: false as const, message: messages.workspaceNotFound(workspaceId) }
+        }
         if (!isLocalHost(workspace.hostId)) {
-          return { ok: false as const, message: '仅支持本地工作区' }
+          return { ok: false as const, message: messages.localOnly }
         }
         const scan = await scanWorkspace(orca, workspace, false)
         const located = await locatePackage(scan, text)
@@ -483,7 +518,7 @@ export default function activate(orca: OrcaWorkerApi): void {
               packageDir: located.dir,
               ...(located.matches > 1 ? { matches: located.matches } : {})
             }
-          : { ok: false as const, message: '找不到对应的 package.json' }
+          : { ok: false as const, message: messages.packageJsonNotFoundFor(text) }
       } catch (error) {
         return { ok: false as const, message: errorMessage(error) }
       }
@@ -492,27 +527,29 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle(
     'packageScripts.run',
-    async ({ workspaceId, packageDir, script }): Promise<RunResult> => {
+    async ({ workspaceId, packageDir, script, locale }): Promise<RunResult> => {
+      rememberLocale(locale, orca)
+      const messages = messagesFor(pluginLocale).worker
       try {
         const workspace = await findWorkspace(orca, workspaceId)
         if (!workspace) {
           return {
             ok: false,
             code: 'workspace_not_found',
-            message: `找不到工作区：${workspaceId}`
+            message: messages.workspaceNotFound(workspaceId)
           }
         }
         if (!isLocalHost(workspace.hostId)) {
-          return { ok: false, code: 'unsupported_host', message: '仅支持本地工作区' }
+          return { ok: false, code: 'unsupported_host', message: messages.localOnly }
         }
 
         const root = path.resolve(workspace.path)
-        const validated = validatePackageDir(root, packageDir)
+        const validated = validatePackageDir(root, packageDir, messages)
         if (!validated.ok) {
           return {
             ok: false,
             code: 'package_not_found',
-            message: `找不到 package.json：${packageDir}`
+            message: messages.packageJsonNotFound(packageDir)
           }
         }
         const dir = validated.dir
@@ -529,7 +566,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           return {
             ok: false,
             code: 'package_not_found',
-            message: `找不到 package.json：${dir}`
+            message: messages.packageJsonNotFound(dir)
           }
         }
         if (
@@ -539,16 +576,16 @@ export default function activate(orca: OrcaWorkerApi): void {
           return {
             ok: false,
             code: 'package_not_found',
-            message: `找不到 package.json：${dir}`
+            message: messages.packageJsonNotFound(dir)
           }
         }
 
-        const target = await readPackageJsonFile(packageJsonPath, [])
+        const target = await readPackageJsonFile(packageJsonPath, [], messages)
         if (!target) {
           return {
             ok: false,
             code: 'package_not_found',
-            message: `找不到 package.json：${dir}`
+            message: messages.packageJsonNotFound(dir)
           }
         }
 
@@ -558,14 +595,15 @@ export default function activate(orca: OrcaWorkerApi): void {
           !Object.hasOwn(scripts, script) ||
           typeof scripts[script] !== 'string'
         ) {
-          return { ok: false, code: 'script_not_found', message: `找不到脚本：${script}` }
+          return { ok: false, code: 'script_not_found', message: messages.scriptNotFound(script) }
         }
 
         // 目标就是根包时复用同一个对象，避免重复读文件。
         const rootPackageManagerField =
           dir === root
             ? target.packageManager
-            : (await readPackageJsonFile(path.join(root, 'package.json'), []))?.packageManager
+            : (await readPackageJsonFile(path.join(root, 'package.json'), [], messages))
+                ?.packageManager
         const settings = await readSettings(orca)
         const packageManager = await resolvePackageManager(
           dir,
@@ -585,7 +623,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         try {
           await orca.host.call('terminal.focus', { terminalId })
         } catch (error) {
-          orca.log(`无法聚焦终端 ${terminalId}：${errorMessage(error)}`)
+          orca.log(`Failed to focus terminal ${terminalId}: ${errorMessage(error)}`)
         }
 
         return { ok: true, terminalId, title, command }
@@ -615,5 +653,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     void refreshStatusBar(orca, true)
   })
 
-  void refreshStatusBar(orca)
+  // The editor reports Orca's locale; reuse the last one for status bar scans after a restart.
+  void (async () => {
+    try {
+      const saved = await orca.storage.get('locale')
+      if (typeof saved === 'string' && !localeFromRequest) {
+        pluginLocale = resolveLocale(saved)
+      }
+    } catch {
+      // No stored locale yet: English is the default.
+    }
+    await refreshStatusBar(orca)
+  })()
 }

@@ -115,7 +115,7 @@ test('run 未知脚本返回 script_not_found', async () => {
   assert.deepEqual(result, {
     ok: false,
     code: 'script_not_found',
-    message: '找不到脚本：missing'
+    message: 'Script not found: missing'
   })
   await worker.deactivate()
 })
@@ -224,7 +224,7 @@ test('run 拒绝 __proto__ 这类原型链名字', async () => {
   assert.deepEqual(result, {
     ok: false,
     code: 'script_not_found',
-    message: '找不到脚本：__proto__'
+    message: 'Script not found: __proto__'
   })
   await worker.deactivate()
 })

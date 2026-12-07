@@ -100,16 +100,18 @@ declare module 'orca' {
   interface PluginRequests {
     /** 不传 workspaceId 时扫描当前聚焦的工作区；branch 覆盖 workspace.list 中可能滞后的分支。 */
     'packageScripts.scan': {
-      input: { workspaceId?: string; branch?: string; force?: boolean } | undefined
+      input:
+        | { workspaceId?: string; branch?: string; force?: boolean; locale?: string }
+        | undefined
       output: ScanResult
     }
     'packageScripts.run': {
-      input: { workspaceId: string; packageDir: string; script: string }
+      input: { workspaceId: string; packageDir: string; script: string; locale?: string }
       output: RunResult
     }
     /** 用自定义编辑器里的 package.json 文本定位对应的包，供首次展开使用。 */
     'packageScripts.locate': {
-      input: { workspaceId: string; text: string }
+      input: { workspaceId: string; text: string; locale?: string }
       output: LocateResult
     }
   }

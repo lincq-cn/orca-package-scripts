@@ -8,18 +8,38 @@ An Orca plugin that recursively scans the workspace for `package.json` files, gr
 
 ## Installation
 
-Install the release build from a local directory (not the `dev load` development plugin):
+Install from the Orca plugin directory once the plugin is listed there:
 
 ```sh
-git add -A && git commit -m "release: v1.1.14"
+orca plugin install lincq-cn.package-scripts
+```
+
+The community directory indexes the newest `vX.Y.Z` tag of [lincq-cn/orca-package-scripts](https://github.com/lincq-cn/orca-package-scripts), usually within about an hour. Until it appears, install the tag directly:
+
+```sh
+orca plugin install lincq-cn/orca-package-scripts@v1.1.15
+```
+
+Either way Orca asks you to approve trusted-worker permissions; rerun with the suggested `--approve <fingerprint>` flag. A Git install derives the publisher from the repository owner, so the installed identity is `lincq-cn.package-scripts`.
+
+To install a local checkout instead, commit first (`orca plugin install` uses `HEAD`) and install the folder:
+
+```sh
+git add -A && git commit -m "release: v1.1.15"
 orca plugin install .
 ```
 
-`orca plugin install` installs from the committed `HEAD`; uncommitted changes are not included in the installed package. A local-directory install uses the publisher `local`, so the installed identity is `local.package-scripts`. The first install asks you to approve trusted-worker permissions; run the command with the suggested `--approve <fingerprint>` flag. For development you can still use `orca plugin dev watch .`.
+A local-directory install uses the publisher `local`, so the installed identity is `local.package-scripts`. Move `node_modules/` and `.orca/` out of the folder first (or install from a clean clone): symlinks such as `node_modules/.bin/tsc` are rejected by Orca (`symlink not allowed in plugin content`). For development use `orca plugin dev watch .`.
 
-Before installing, move `node_modules/` and `.orca/` out of the plugin directory (or install from a clean clone): a local-directory install scans the entire folder, and symlinks such as `node_modules/.bin/tsc` are rejected by Orca (`symlink not allowed in plugin content`).
+### Releasing
 
-To publish to the catalog, generate the release entry with `orca plugin release-entry . --json`; `repository` points to `https://github.com/lincq-cn/orca-package-scripts`, and installs from that Git repository derive the publisher from the repository owner as `lincq-cn`.
+Bump `version` in `orca-plugin.json` and `package.json`, commit, then push an annotated tag:
+
+```sh
+git tag vX.Y.Z && git push origin vX.Y.Z
+```
+
+Run `orca plugin validate .` and `orca plugin release-entry . --json` before pushing the tag. The directory indexes the newest version tag automatically; there is no submission form.
 
 ## Usage
 

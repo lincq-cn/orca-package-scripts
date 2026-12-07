@@ -14,6 +14,7 @@ import {
   validatePackageDir
 } from './scan'
 import * as main from './worker'
+import { resolveLocale } from './i18n'
 
 const tempDirs: string[] = []
 
@@ -348,7 +349,7 @@ test('scanPackages 响应 abort signal', async () => {
     name: 'root',
     scripts: { build: 'tsc -p .' }
   })
-  await assert.rejects(() => scanPackages({ root, signal: AbortSignal.abort() }), /扫描已取消/)
+  await assert.rejects(() => scanPackages({ root, signal: AbortSignal.abort() }), /Scan cancelled/)
 })
 
 test('worker scan 找不到工作区时返回 workspace_not_found', async () => {
@@ -358,7 +359,7 @@ test('worker scan 找不到工作区时返回 workspace_not_found', async () => 
   assert.deepEqual(result, {
     ok: false,
     code: 'workspace_not_found',
-    message: '找不到工作区：missing'
+    message: 'Workspace not found: missing'
   })
   await worker.deactivate()
 })
@@ -385,7 +386,7 @@ test('worker scan 拒绝远程工作区', async () => {
   const result = await worker.request('packageScripts.scan', { workspaceId: 'w1' })
   if (result.ok) assert.fail('远程工作区不应被扫描')
   assert.equal(result.code, 'unsupported_host')
-  assert.equal(result.message, '仅支持本地工作区')
+  assert.equal(result.message, 'Local workspaces only')
   await worker.deactivate()
 })
 
@@ -412,8 +413,55 @@ test('worker scan 为聚焦工作区刷新状态栏脚本数', async () => {
   assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
     id: 'scripts',
     visible: true,
+    text: '4 scripts',
+    tooltip: 'Open Package Scripts'
+  })
+  await worker.deactivate()
+})
+
+test('resolveLocale 只把中文标签映射为 zh', () => {
+  assert.equal(resolveLocale('zh-CN'), 'zh')
+  assert.equal(resolveLocale('zh-Hans'), 'zh')
+  assert.equal(resolveLocale('zh'), 'zh')
+  assert.equal(resolveLocale('en-US'), 'en')
+  assert.equal(resolveLocale('ja-JP'), 'en')
+  assert.equal(resolveLocale(undefined), 'en')
+})
+
+test('worker 按 Orca 语言返回中文文案', async () => {
+  const host = mockHost({
+    results: {
+      'workspace.list': { workspaces: [localWorkspace()], truncated: false },
+      'workspace.readContext': {
+        workspaceId: 'w1',
+        branch: 'main',
+        displayName: 'fixture',
+        terminals: []
+      }
+    }
+  })
+  const worker = await mountWorker(main, { host })
+  const result = await worker.request('packageScripts.scan', {
+    workspaceId: 'w1',
+    locale: 'zh-CN'
+  })
+  if (!result.ok) assert.fail('本地工作区应扫描成功')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+
+  assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
+    id: 'scripts',
+    visible: true,
     text: '4 个脚本',
     tooltip: '打开 Package Scripts'
+  })
+  const located = await worker.request('packageScripts.locate', {
+    workspaceId: 'w1',
+    text: 'nothing matches this',
+    locale: 'zh-CN'
+  })
+  assert.deepEqual(located, {
+    ok: false,
+    message: '找不到对应的 package.json：nothing matches this'
   })
   await worker.deactivate()
 })
@@ -445,8 +493,8 @@ test('workspace.changed 使用事件 context 隐藏无脚本工作区', async ()
   assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
     id: 'scripts',
     visible: true,
-    text: '4 个脚本',
-    tooltip: '打开 Package Scripts'
+    text: '4 scripts',
+    tooltip: 'Open Package Scripts'
   })
 
   await worker.emit('workspace.changed', {
@@ -533,7 +581,7 @@ test('worker scan autoDetect 关闭时不扫描', async () => {
   assert.equal(result.ok, true)
   if (result.ok) {
     assert.deepEqual(result.packages, [])
-    assert.match(result.warnings[0]?.message ?? '', /自动检测已关闭/)
+    assert.match(result.warnings[0]?.message ?? '', /Auto-detect is off/)
   }
   await worker.deactivate()
 })
@@ -558,7 +606,7 @@ test('worker scan 全局工作区直接返回提示，不递归扫描', async ()
   assert.equal(result.ok, true)
   if (result.ok) {
     assert.deepEqual(result.packages, [])
-    assert.match(result.warnings[0]?.message ?? '', /全局工作区不扫描/)
+    assert.match(result.warnings[0]?.message ?? '', /global workspace is not scanned/i)
   }
   await worker.deactivate()
 })
@@ -626,8 +674,8 @@ test('worker scan 强制刷新后更新状态栏计数', async () => {
   assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
     id: 'scripts',
     visible: true,
-    text: '4 个脚本',
-    tooltip: '打开 Package Scripts'
+    text: '4 scripts',
+    tooltip: 'Open Package Scripts'
   })
 
   await writeJson(path.join(workerRoot, 'packages', 'app', 'package.json'), {
@@ -643,8 +691,8 @@ test('worker scan 强制刷新后更新状态栏计数', async () => {
   assert.deepEqual(host.callsOf('statusBar.update').at(-1), {
     id: 'scripts',
     visible: true,
-    text: '3 个脚本',
-    tooltip: '打开 Package Scripts'
+    text: '3 scripts',
+    tooltip: 'Open Package Scripts'
   })
   await worker.deactivate()
 })

@@ -8,18 +8,38 @@ Orca 插件：递归扫描工作区里的 `package.json`，按包分组列出 `s
 
 ## 安装
 
-从本地目录安装正式版本（不是 `dev load` 的开发插件）：
+插件被 Orca 插件目录收录后，可以直接按 id 安装：
 
 ```sh
-git add -A && git commit -m "release: v1.1.14"
+orca plugin install lincq-cn.package-scripts
+```
+
+社区目录会自动索引 [lincq-cn/orca-package-scripts](https://github.com/lincq-cn/orca-package-scripts) 最新的 `vX.Y.Z` tag，通常一小时内出现。收录前可以先按 tag 安装：
+
+```sh
+orca plugin install lincq-cn/orca-package-scripts@v1.1.15
+```
+
+两种方式都会要求批准 trusted-worker 权限，按提示执行带 `--approve <fingerprint>` 的命令即可。Git 安装的 publisher 按仓库 owner 派生，安装身份为 `lincq-cn.package-scripts`。
+
+如果要从本地目录安装，先提交（`orca plugin install` 按 `HEAD` 安装）再安装该目录：
+
+```sh
+git add -A && git commit -m "release: v1.1.15"
 orca plugin install .
 ```
 
-`orca plugin install` 按已提交的 `HEAD` 安装，未提交改动不会进入安装包；本地目录安装的 publisher 是 `local`，安装身份为 `local.package-scripts`。首次安装会要求批准 trusted-worker 权限，按提示执行带 `--approve <fingerprint>` 的命令即可。开发时仍可用 `orca plugin dev watch .`。
+本地目录安装的 publisher 是 `local`，安装身份为 `local.package-scripts`。安装前先把 `node_modules/` 和 `.orca/` 移出插件目录（或从干净 clone 安装）：`node_modules/.bin/tsc` 这类符号链接会被 Orca 拒绝（`symlink not allowed in plugin content`）。开发时仍可用 `orca plugin dev watch .`。
 
-安装前先把 `node_modules/` 和 `.orca/` 移出插件目录（或从干净 clone 安装）：本地目录安装会扫描整个文件夹，`node_modules/.bin/tsc` 这类符号链接会被 Orca 拒绝（`symlink not allowed in plugin content`）。
+### 发布
 
-发布到 catalog 时用 `orca plugin release-entry . --json` 生成 release 条目；`repository` 指向 `https://github.com/lincq-cn/orca-package-scripts`，从该 Git 仓库安装时 publisher 会按仓库 owner 派生为 `lincq-cn`。
+修改 `orca-plugin.json` 与 `package.json` 的 `version`，提交后推送 annotated tag：
+
+```sh
+git tag vX.Y.Z && git push origin vX.Y.Z
+```
+
+推送前先跑 `orca plugin validate .` 和 `orca plugin release-entry . --json` 检查。目录会自动索引最新的版本 tag，不需要提交表单。
 
 ## 使用
 

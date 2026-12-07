@@ -2,6 +2,7 @@ import type { Dirent } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { PackageInfo, PackageManager, PackageScript, ScanWarning } from './protocol'
+import { EN_MESSAGES, type ScanMessages } from './i18n'
 
 const PACKAGE_MANAGERS: readonly PackageManager[] = ['npm', 'pnpm', 'yarn', 'bun']
 
@@ -29,6 +30,8 @@ export type ScanOptions = {
   timeBudgetMs?: number
   now?: () => number
   signal?: AbortSignal
+  /** Wording for warnings and abort errors; defaults to English. */
+  messages?: ScanMessages
 }
 
 export type ScanPackagesResult = {
@@ -190,17 +193,18 @@ export function buildRunTitle(root: string, packageDir: string, script: string):
  */
 export function validatePackageDir(
   root: string,
-  packageDir: string
+  packageDir: string,
+  messages: ScanMessages = EN_MESSAGES.scan
 ): { ok: true; dir: string } | { ok: false; message: string } {
   const rootDir = path.resolve(root)
   const dir = path.resolve(packageDir)
   const relative = path.relative(rootDir, dir)
   if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    return { ok: false, message: '包目录不在工作区内' }
+    return { ok: false, message: messages.packageDirOutsideWorkspace }
   }
   for (const segment of relative.split(path.sep)) {
     if (EXCLUDED_SEGMENTS.has(segment) || segment.startsWith('.')) {
-      return { ok: false, message: `包目录位于排除目录中：${segment}` }
+      return { ok: false, message: messages.packageDirExcluded(segment) }
     }
   }
   return { ok: true, dir }
@@ -224,20 +228,27 @@ function toPosixRelative(root: string, dir: string): string {
  */
 export async function readPackageJsonFile(
   filePath: string,
-  warnings: ScanWarning[]
+  warnings: ScanWarning[],
+  messages: ScanMessages = EN_MESSAGES.scan
 ): Promise<Record<string, unknown> | undefined> {
   let raw: string
   try {
     raw = await readFile(filePath, 'utf8')
   } catch (error) {
-    warnings.push({ path: filePath, message: `读取 package.json 失败：${errorMessage(error)}` })
+    warnings.push({
+      path: filePath,
+      message: messages.readPackageJsonFailed(errorMessage(error))
+    })
     return undefined
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch (error) {
-    warnings.push({ path: filePath, message: `package.json 解析失败：${errorMessage(error)}` })
+    warnings.push({
+      path: filePath,
+      message: messages.parsePackageJsonFailed(errorMessage(error))
+    })
     return undefined
   }
   return isPlainObject(parsed) ? parsed : undefined
@@ -278,8 +289,10 @@ export async function probePackageJson(options: {
   timeBudgetMs?: number
   now?: () => number
   signal?: AbortSignal
+  messages?: ScanMessages
 }): Promise<PackageJsonProbe> {
   const root = path.resolve(options.root)
+  const messages = options.messages ?? EN_MESSAGES.scan
   const now = options.now ?? Date.now
   const startedAt = now()
   const timeBudgetMs = options.timeBudgetMs ?? 1_000
@@ -288,7 +301,7 @@ export async function probePackageJson(options: {
 
   const visit = async (dir: string): Promise<boolean> => {
     if (options.signal?.aborted) {
-      const error = new Error('扫描已取消')
+      const error = new Error(messages.scanCancelled)
       error.name = 'AbortError'
       throw error
     }
@@ -336,6 +349,7 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
   const maxScripts = options.maxScripts ?? DEFAULT_MAX_SCRIPTS
   const timeBudgetMs = options.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS
   const packageManagerSetting = options.packageManager ?? 'auto'
+  const messages = options.messages ?? EN_MESSAGES.scan
 
   const warnings: ScanWarning[] = []
   const excludeMatchers = (options.exclude ?? []).map((pattern) => globToRegExp(pattern))
@@ -344,7 +358,7 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
     try {
       scriptExcluders.push(new RegExp(source))
     } catch {
-      warnings.push({ path: 'settings:excludeScripts', message: `无效正则：${source}` })
+      warnings.push({ path: 'settings:excludeScripts', message: messages.invalidRegExp(source) })
     }
   }
 
@@ -359,7 +373,7 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
   const visit = async (dir: string): Promise<void> => {
     if (stopped) return
     if (options.signal?.aborted) {
-      const error = new Error('扫描已取消')
+      const error = new Error(messages.scanCancelled)
       error.name = 'AbortError'
       throw error
     }
@@ -374,7 +388,7 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
     try {
       entries = await readdir(dir, { withFileTypes: true })
     } catch (error) {
-      warnings.push({ path: dir, message: `读取目录失败：${errorMessage(error)}` })
+      warnings.push({ path: dir, message: messages.readDirectoryFailed(errorMessage(error)) })
       return
     }
     // 只有 auto 模式才会向上查 lockfile；显式包管理器时不必保留整棵目录的名字集合。
@@ -391,7 +405,7 @@ export async function scanPackages(options: ScanOptions): Promise<ScanPackagesRe
         ? names.has('package.json')
         : entries.some((entry) => entry.name === 'package.json')
       const pkg = hasPackageJson
-        ? await readPackageJsonFile(path.join(dir, 'package.json'), warnings)
+        ? await readPackageJsonFile(path.join(dir, 'package.json'), warnings, messages)
         : undefined
       if (pkg && dir === root) rootPackageManagerField = pkg.packageManager
 
